@@ -30,7 +30,7 @@ omission — none of them is there for decentralisation.
 | Bounded-window requirement on yielding rates | (b) | An open-ended rate ends at a transaction-dependent, per-chain moment — reintroducing the cross-chain divergence the design eliminates |
 | Pause gate on rate *increases*, against the **effective** rate | (b) | Prevents inflating the multiplier while users cannot exit. Subtle and load-bearing: comparing against the raw stored rate instead of the effective one lets a stale higher rate through |
 | `max_supply` / `minter_allowance` caps | (a) | Bound the blast radius of a compromised minter key. `minter_allowance` bounds net outstanding issuance (redeems restore it), so permissionless mint/redeem cycling cannot exhaust it |
-| Role separation on `PsmConfig` / EVM `AccessControl` | (a) | Cold / warm / orchestrator separation is key-compromise defence |
+| Role separation on `PsmConfig` / EVM `AccessControl` | (a) | Separating cold, automated and treasury keys (`README.md` § Key policy) is key-compromise defence |
 | `set_okum_multiplier` emergency override | (c) | The backend needs an atomic re-anchor lever |
 | Sandwich lock on the override | (c) | The override is the one remaining discrete jump |
 | Computed multiplier (`rpow` on the hot path) | (c) | The PSM must price atomically inside the user's transaction; a Solana instruction cannot call out mid-execution. See `SVM/README.md` § Compute budget |
@@ -60,7 +60,7 @@ bounds stay on-chain; business policy moves to the backend.
 | E14 | `blacklist` / `unblacklist` | `OkuDollar` | `OKUM_(UN)BLACKLISTER` | Freeze on the vault — **same role hash as E9/E10, but a separate grant per contract**; same sender/recipient/spender scope as E9 (incl. non-zero `approve`/`permit`, `transferFrom` and the ERC-4626 `redeem`/`withdraw` spender path; zero-value `approve`/`permit` stay allowed). OkuDollar blocks an address if it is on **either** its own list **or** OkuMoney's (E9); the reverse does not hold | works while paused; does NOT retroactively revoke allowances | Yes |
 | E15 | `pause` / `unpause` | `OkuDollar` | `VAULT_PAUSER` / `VAULT_UNPAUSER` | Halt wrap/unwrap/4626 + transfers | — | Yes |
 | E16 | `_authorizeUpgrade` | `OkuDollar` | `VAULT_UPGRADER` | **Replace all vault logic** | **none** | **No** |
-| E17 | `pause` / `unpause` | `LitePSM` | `PSM_PAUSER` / `PSM_UNPAUSER` | Halt all PSM user paths. On Arbitrum / OP / Base `PSM_PAUSER` is also held by an automated EOA that pauses through the rollup's forced path on a sequencer outage (`README.md` § L2 sequencer outage) | — | Yes |
+| E17 | `pause` / `unpause` | `LitePSM` | `PSM_PAUSER` / `PSM_UNPAUSER` | Halt all PSM user paths. On Arbitrum / OP / Base the pause key (an EOA with the same address on L1 and L2) pauses through the rollup's forced path on a sequencer outage (`README.md` § L2 sequencer outage) | — | Yes |
 | E18 | `withdrawUsdc` | `LitePSM` | `PSM_BUFFER_WITHDRAWER` | **Drain the entire reserve buffer — no solvency check against circulating OkuM/UsdOku** | `whenNotPaused`, `whenNoOverrideThisBlock`, `amount <= balance`; no solvency check | **No** |
 | E19 | `depositBuffer(amount)` | `LitePSM` | `PSM_BUFFER_DEPOSITOR` | Add reserve (USDC or USDT; pull from caller, credits the received amount) | `nonReentrant`, `whenNotPaused`, `whenNoOverrideThisBlock` | No |
 | E20 | `_authorizeUpgrade` | `LitePSM` | `PSM_UPGRADER` | **Replace all PSM logic** | **none** | **No** |
@@ -114,6 +114,7 @@ Only constraints are "strictly greater", the `1e24` ceiling, and `whenNotPaused`
 timelock, no rate-of-change limit, no multisig requirement in code.** Any holder can then
 redeem the inflated value against the PSM. This is the single largest unguarded lever on
 either stack.
+Decided remediation: MONEY-763.
 
 **B. Buffer withdrawal has no solvency check on either stack (E18, S7).**
 `withdrawUsdc` / `withdraw_buffer` check only that the balance covers `amount`. The
@@ -132,6 +133,7 @@ self-settable). Add `OKUM_CAP_MANAGER` and the cap is self-settable too — **mi
 unbounded**. Nothing on-chain prevents one key holding all three. SVM `set_authority`
 forbids assigning a granular role to `role_admin`, but does **not** prevent collapsing
 several granular roles onto one key.
+Policy: [`README.md` § Key policy](README.md#key-policy) rule 6.
 
 **E. Three UUPS upgrade paths with no timelock and no two-step (E12, E16, E20).**
 SVM is *stronger* here: it has two-step `role_admin` rotation and binds `role_admin`
@@ -143,6 +145,20 @@ non-zero** — so it gates *transfers* only. Mint is gated by `whenNotPaused` on
 itself (E5); **burn is gated nowhere** and works while paused (E6). `blacklist`/`unblacklist`
 also work while paused (E9, E14). Each is defensible — confirm all four are intended
 together, since the rule is not stated in one place.
+
+**G. The SVM `role_admin` / granular-holder guard is bypassed by the two-step handover (S16, S17, S19).**
+`initialize` and `set_authority` reject any granular role equal to the current
+`role_admin`. The `role_admin` handover does not check granular holders:
+`set_authority(RoleAdmin, new)` checks only `new != role_admin` (and non-zero), and
+`accept_role_admin` checks only that the signer is the pending admin. So a mapping with
+`role_admin` and granular roles on one address is reachable: initialize with
+`role_admin` = deployer and the granular roles on the cold address, then hand `role_admin`
+to that same cold address. `SVM/oku-programs/scripts/config/authorities.ts` does this on
+mainnet (`MAINNET_COLD_MULTISIG` for `role_admin`, `unpauser`, `unfreezer`, `cap_manager`,
+`allowance_manager`, `buffer_withdrawer`). Afterwards none of those roles can be set back
+to the `role_admin` address once moved, and the separation the guard intends is gone.
+Policy: `role_admin` and the BPF upgrade authority use a cold address distinct from the one
+holding the cold granular roles (`README.md` § Key policy). Script alignment: MONEY-764.
 
 ---
 
@@ -169,47 +185,96 @@ Role holders are recorded, not enumerable on-chain (the EVM contracts use
 - **SVM:** the `authorities` block of `SVM/oku-programs/deployments/devnet.json`; the live
   source of truth is `PsmConfig` on-chain.
 
-Testnet vs mainnet shape, per §3-D:
+### Mainnet target
 
-- **Testnet:** one operator key holds the operational roles, including `OKUM_MINTER` +
-  `OKUM_ALLOWANCE_MANAGER` + `OKUM_CAP_MANAGER`, so **its mint capability is unbounded by
-  design**. The deployer retains `DEFAULT_ADMIN_ROLE` and all `*_UPGRADER` roles. This is a
-  deliberate waiver for internal testing; `grantRoles.ts` refuses mainnet.
-- **Mainnet:** `grantRolesMainnet.ts` splits the same powers across cold / warm / orchestrator
-  keys; the cold multisig then revokes the deployer's `DEFAULT_ADMIN_ROLE` itself on each
-  contract (proof it can sign on that chain), and a second run has the deployer renounce
-  every granular role and asserts it holds nothing (`README.md` § Mainnet ceremony). On SVM the
-  granular roles are set to their final holders at `initialize`, while `role_admin` starts
-  on the deployer and moves by the two-step handover (S16–S18).
+Policy: [`README.md` § Key policy](README.md#key-policy). Canonical role → holder mapping:
 
-Current testnet holders (redeploy of 2026-10-22):
+| Role (EVM / SVM) | Bounded by (set by) | Mainnet holder |
+|---|---|---|
+| `DEFAULT_ADMIN_ROLE`, `OKUM_UPGRADER` / `VAULT_UPGRADER` / `PSM_UPGRADER` / `role_admin`, BPF upgrade authority | none | Cold multisig (Safe; on SVM the cold admin Squads vault) |
+| `OKUM_CAP_MANAGER` / `cap_manager` | none (top bound) | Cold multisig (SVM: cold operations vault, distinct from `role_admin`, §3-G) |
+| `OKUM_ALLOWANCE_MANAGER` / `allowance_manager` | effect capped by `maxSupply` (cap manager) | Cold multisig. Decided 2026-12-14 (MONEY-663): mainnet minter allowances are set by hand. The policy would allow a dedicated automated key; mainnet chose cold |
+| `PSM_BUFFER_WITHDRAWER` / `buffer_withdrawer` | none | Cold multisig |
+| `*_UNPAUSER` / `unpauser`; `OKUM_UNBLACKLISTER` (OkuMoney and OkuDollar) / `unfreezer` | reverse fail-safes | Cold multisig |
+| `VAULT_RESCUER` (EVM only) | OkuM above `totalUsdShares` only | Cold multisig (no operational need for an automated holder) |
+| `OKUM_RATE_MANAGER` / `rate_manager` | `MAX_RATE`, `MAX_RATE_WINDOW`; today also the 1e24 override (§3-A, MONEY-763) | Rate key (Cloud KMS, automated yield keeper) |
+| `OKUM_PAUSER`, `VAULT_PAUSER`, `PSM_PAUSER` / `pauser` | fail-safe, reversed by the cold unpauser | Pause key (Cloud KMS). On Arbitrum / OP / Base also the forced-path L2 pauser: an EOA with the same address on L1 and L2 (`README.md` § L2 sequencer outage) |
+| `OKUM_BLACKLISTER` (OkuMoney and OkuDollar) / `freezer` | fail-safe, reversed by the cold unblacklister / unfreezer | Blacklist key (Cloud KMS) |
+| `PSM_BUFFER_DEPOSITOR` / `buffer_depositor` | caller's own USDC (`depositBuffer` pulls from the caller) | Fordefi treasury vault (decided 2026-12-14) |
+| `OKUM_MINTER`, `OKUM_BURNER` (EVM) | PSM `minterAllowance` (cold allowance manager) + `maxSupply` | LitePSM (collateralised). Whether the Fordefi treasury vault also holds a bounded pair for fiat and cross-chain legs: MONEY-765 |
+| `direct_minter`, `direct_burner` (SVM) | `direct_*_allowance` (cold allowance manager) + `max_supply` | Tracked in MONEY-765 (devnet today: the Fordefi Solana vault). Cannot be unset once set (§3-C) |
+| LitePSM / `lite_psm` PDA | collateralised mint authority | — |
 
-- **EVM** (sepolia, baseSepolia, arbSepolia, bscTestnet, opSepolia; same CREATE2 addresses on each):
-  admin/upgraders on deployer `0x3CB68a6762041aA05E762814A8791CA9d98E79A0`; the 18
-  `grantRoles.ts` operational roles on `0x971A3e2b0031dE23715Fa1ce53843B5B045dae00`.
+The grant scripts (`EVM/scripts/operator/grantRolesMainnet.ts`,
+`SVM/oku-programs/scripts/config/authorities.ts`) still implement the earlier cold / warm /
+orchestrator split: warm multisig = pausers + blacklisters; orchestrator = rate manager +
+buffer depositor; one cold address for `role_admin` and the SVM cold granular roles.
+Aligning them is tracked in MONEY-764. Mainnet must not be handed over with the old mapping.
+
+Mechanics: `grantRolesMainnet.ts` grants the roles; the cold multisig then revokes the
+deployer's `DEFAULT_ADMIN_ROLE` itself on each contract (proof it can sign on that chain),
+and a second run has the deployer renounce every granular role and asserts it holds nothing
+(`README.md` § Mainnet ceremony). On SVM the granular roles are set to their final holders
+at `initialize`, while `role_admin` starts on the deployer and moves by the two-step
+handover (S16–S18).
+
+### Testnet and internal-test holders
+
+These holders deliberately violate the key policy (testnet waiver), including on the
+real-USDC Arbitrum One and BSC internal-test deployments. `grantRoles.ts` gives the
+instance's treasury the operational roles, including `OKUM_MINTER` +
+`OKUM_ALLOWANCE_MANAGER` + `OKUM_CAP_MANAGER`, so **its mint capability is unbounded**,
+and `PSM_BUFFER_WITHDRAWER`. The deployer retains `DEFAULT_ADMIN_ROLE` and all
+`*_UPGRADER` roles. `grantRoles.ts` refuses mainnet unless `INTERNAL_TESTING_MAINNET=true`
+and `YES_MAINNET=true` are set on `bsc` or `arbitrum`; that opt-in was used for the
+internal-test deployments. Cleanup is tracked in MONEY-766.
+
+**Staging** instance (the default; `OKU_INSTANCE` unset), the `v0.5` clean-slate deploy of
+2026-11-12:
+
+- **EVM** (sepolia, baseSepolia, arbSepolia, bscTestnet, opSepolia, plus internal-test
+  `arbitrum` / `bsc`; OkuMoney `0x1654c8C034ff495b47208aE0D41C02f4a5B5F214`, OkuDollar
+  `0xc0Fe8943F88E9966B69225D79A46CCEBD947Fd75` on all; LitePSM
+  `0xb26b0dB0ae01438c1eA47CeaeD20F3b733CfA81A` on testnets,
+  `0x479565c86452Df65Edb93f2F8a73A8aD42046b42` on arbitrum,
+  `0x7b565DF9851faC6503d0cc5Fa54415Dbc56AB2F9` on bsc): deployer
+  `0x3CB68a6762041aA05E762814A8791CA9d98E79A0` keeps `DEFAULT_ADMIN_ROLE`, every `*_UPGRADER`
+  and every role `initialize` granted; the 18 `grantRoles.ts` roles plus a 1,000,000 OkuM
+  minter allowance on the staging Fordefi treasury vault
+  `0x971A3e2b0031dE23715Fa1ce53843B5B045dae00`; additionally `OKUM_RATE_MANAGER` on the
+  staging yield-rate KMS key `0xeb843491785B805973C65ECAc7947E0e8ec10920` (2026-11-16) and
+  `OKUM_ALLOWANCE_MANAGER` on the staging minter-allowance KMS key
+  `0x82cDCB71391cB0C4c194AEEec32Ff9b3aED6786F` (2026-11-23).
 - **SVM devnet** (`lite_psm` `9PrySZ1PGMANowvAsdigSEBv6JBusfsv7mzwvniWj4nn`, config
   `9zmsz3DiyvBeZXeCPgVEp6uABXmvbLKs2f5DTTF3ZqcQ`): `role_admin` and upgrade authority
   `5WSQGabWxFT8Ge2CohzsD9ks4GtEyn2FbMEn91zDQeej`; `direct_minter`, `direct_burner`,
   `buffer_depositor` on the Fordefi Solana vault `5Miw5ZQ4vT8MBSFcp8vtwearNpZiXZVa43WrRZDpXbzT`;
-  `rate_manager` on `DyTvpa8xv3AwvziTrb6fhXWQ37evLAR4Xi5ZFF2kEgRm` (one-off `set_authority`,
-  2026-11-23); the other granular roles on operator `2oYAfHzN1Ubi6kzHCcnoE2jzLNvHPPuUmWtg3o5jwiCz`.
+  `rate_manager` on the yield-rate KMS key `DyTvpa8xv3AwvziTrb6fhXWQ37evLAR4Xi5ZFF2kEgRm`
+  (one-off `set_authority`, 2026-11-23); the other granular roles on operator
+  `2oYAfHzN1Ubi6kzHCcnoE2jzLNvHPPuUmWtg3o5jwiCz`.
 
-The holders above are the **staging** deployment instance (the default; `OKU_INSTANCE`
-unset). A second, independent **dev** instance (`OKU_INSTANCE=dev`, deployed 2026-12-01;
-addresses under `instances.dev` in `testnet-addresses.json`) has:
+**Dev** instance (`OKU_INSTANCE=dev`, deployed 2026-12-01; addresses under `instances.dev`
+in `testnet-addresses.json`):
 
 - **EVM** (the 5 testnets plus internal-test `arbitrum`/`bsc`; OkuMoney
   `0x0bAF9237a2A66D80587D41e3dBe0d35E32378430`, OkuDollar
   `0xE35b21AA960B65ce1E25eE483a1fF939f1eeB4c2`; LitePSM
   `0x7f0fCAFa4860BCCEDceA484F8f913f213C22D4F2` on testnets, `0xA68A0661…a76c` on arbitrum,
   `0x4ca0803A…701e` on bsc): admin/upgraders on the same deployer `0x3CB6…79A0`; the 18
-  `grantRoles.ts` roles plus a 1M OkuM minter allowance on local-treasury-evm
-  `0xa0bFC347C469A8CfD2b767466539488fE4273c19`; additionally `OKUM_RATE_MANAGER` on
-  `0x8f8aa58Cf0b9DEA09F49EeB4fB6C6eB38B273283` and `OKUM_ALLOWANCE_MANAGER` on
-  `0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0`. Testnets share staging's MockUSDC.
+  `grantRoles.ts` roles plus a 1M OkuM minter allowance on the dev Fordefi treasury vault
+  `0xa0bFC347C469A8CfD2b767466539488fE4273c19`; additionally `OKUM_RATE_MANAGER` on the KMS
+  key `0x8f8aa58Cf0b9DEA09F49EeB4fB6C6eB38B273283` and `OKUM_ALLOWANCE_MANAGER` on the KMS
+  key `0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0`. Testnets share staging's MockUSDC.
 - **SVM devnet** (`lite_psm` `7YGH67nRRh55VDs7ES7WU8AYfjj6C8pVmcviPWnXUhxC`, config
   `DRqFX1ip8dgn3RQNGyi2chCEJFf9tVddLdL6CNSgHJuU`, shares staging's mock USDC):
   `role_admin`/upgrade authority `5WSQ…eej`; `direct_minter`, `direct_burner`,
-  `buffer_depositor` on local-treasury-sol `yCZWys1d4tBn8MmZPwG1MmCRt9R6MNb7o9g4Hd1WGRH`;
-  `rate_manager` on `FYcVRM1FZH6gUr4RyCQH2QUDVmNcKojTDS6syhe16Nu6`; the other granular roles
-  on operator `2oYA…iCz`.
+  `buffer_depositor` on the Fordefi Solana vault `yCZWys1d4tBn8MmZPwG1MmCRt9R6MNb7o9g4Hd1WGRH`;
+  `rate_manager` on the yield-rate KMS key `FYcVRM1FZH6gUr4RyCQH2QUDVmNcKojTDS6syhe16Nu6`;
+  the other granular roles on operator `2oYA…iCz`.
+
+**Legacy `v0.2` proxies** on Base and BSC mainnet (OkuMoney
+`0x0696204405505f16bB5a8f5B227327c380e62796`, OkuDollar
+`0x7A9948284F985cBC1E2Fdf23BBf763bcBd27A70C`, LitePSM
+`0xee5D2cc97252353E50779D93D218057f6Ae93d80`; `EVM/scripts/config/addresses.pre-streaming.json`):
+the deployer still holds `DEFAULT_ADMIN_ROLE` and `OKUM_MINTER` there (verified on Base
+2026-12-15, supply 0). Not in the ledger. Tracked in MONEY-766.

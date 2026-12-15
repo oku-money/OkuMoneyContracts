@@ -200,8 +200,9 @@ pub fn withdraw_buffer(amount: u64)   // buffer_withdrawer
 All four are yield-locked and pause-gated; neither buffer instruction has a solvency check. A mint whose
 output rounds to zero reverts `AmountTooSmall` (as on EVM). Redeem has no such check: with
 multiplier ≥ 1 and OkuM / USDC both 6 decimals, its output is never below its input. `mint_oku_m` is fully
-permissionless: the orchestrator holds no privileged PSM mint authority, so its key compromise grants
-no mint beyond its `direct_minter` allowance (asserted by `tests/bankrun/crossChainBridging.ts`).
+permissionless: PSM minting needs no privileged authority, so only a `direct_minter` holder can mint
+without USDC, and only up to its `direct_minter_allowance` and `max_supply` (asserted by
+`tests/bankrun/crossChainBridging.ts`).
 
 **`min_usdc_out`.** Slippage is not structurally reachable (monotonic multiplier, no PSM fee), so the
 floor is defence-in-depth; `scripts/test/test-devnet.ts` also derives it from an independent TypeScript
@@ -475,12 +476,16 @@ and keeping `Anchor.toml [programs.<network>]` equal to the program ID in `deplo
 
 ### Pre-mainnet checklist
 
-- [ ] `MAINNET_ORCHESTRATOR` points at a KMS-backed signer, not the deployer wallet.
+- [ ] `authorities.ts` aligned with [`../README.md` § Key policy](../README.md#key-policy) (MONEY-764),
+      and the `direct_minter` / `direct_burner` holders decided (MONEY-765). No mainnet role is the
+      deployer wallet.
 - [ ] The deployer wallet (`WALLET_PATH`) is a fresh single-use keypair on tmpfs, never a long-lived
       file, and the hand-off below runs immediately after `deploy:init:mainnet`; the key is discarded
       afterwards ([`../README.md` § The deployer key](../README.md#the-deployer-key-before-anything-is-deployed)).
-- [ ] `role_admin` handed from the deployer to the cold multisig and verified on-chain (below).
-- [ ] BPF upgrade authority transferred to the cold multisig (`admin:set-upgrade-authority`).
+- [ ] `role_admin` handed from the deployer to the cold admin vault and verified on-chain (below). The
+      cold admin vault differs from the cold operations vault holding the cold granular roles
+      ([`../AUTHORITY-MATRIX.md`](../AUTHORITY-MATRIX.md) §3-G).
+- [ ] BPF upgrade authority transferred to the cold admin vault (`admin:set-upgrade-authority`).
 - [ ] `Anchor.toml [programs.<network>]` matches the freshly-deployed program ID.
 - [ ] `make fetch-token-2022` applied if bankrun runs in CI.
 - [ ] `PsmConfig.usdc_mint` is Circle USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) after
@@ -493,11 +498,12 @@ and keeping `Anchor.toml [programs.<network>]` equal to the program ID in `deplo
 ### Mainnet `role_admin` handover
 
 `initialize` always binds `config.role_admin` to the deploying wallet, whatever `MAINNET_COLD_MULTISIG`
-says, and the upgrade-authority transfer does not move it. Handing it to the cold multisig is a
+says, and the upgrade-authority transfer does not move it. Handing it to the cold admin vault (distinct
+from the cold operations vault, [`../AUTHORITY-MATRIX.md`](../AUTHORITY-MATRIX.md) §3-G) is a
 separate two-step rotation (ceremony order: [`../README.md` § Mainnet ceremony](../README.md#mainnet-ceremony)).
 
 1. **Propose (deployer):** `NETWORK=mainnet-beta npm run admin:set-authority -- --role=roleAdmin
-   --new=<SQUADS_COLD_VAULT> --yes-i-mean-it-on-mainnet` (`set_authority(RoleAdmin, new)` writes
+   --new=<SQUADS_COLD_ADMIN_VAULT> --yes-i-mean-it-on-mainnet` (`set_authority(RoleAdmin, new)` writes
    `pending_role_admin`; rejects zero or the current admin). Use the Squads **vault** address (the PDA
    that signs), not the multisig account address.
 2. **Accept (cold multisig, via Squads):** `NETWORK=mainnet-beta npm run admin:accept-role-admin --
@@ -554,16 +560,16 @@ record nothing.
 
 ### Delegated operation vs. retained ownership (devnet/testnet)
 
-Mainnet roles follow the Squads tiers in
-[`../README.md` § RBAC](../README.md#rbac-role-based-access-control). On devnet/testnet, day-to-day
+Mainnet roles follow [`../README.md` § Key policy](../README.md#key-policy). On devnet/testnet, day-to-day
 operation is often delegated to a coworker- or CI-owned key while governance retains ownership:
 `grant-roles.ts --delegate=<pubkey>` moves only the 4 operational roles. `--delegate` is required (no
 default key) and the script **refuses `mainnet-beta` / `mainnet-fork`** before creating a provider;
 there is no `admin:grant-roles:mainnet` alias. Mainnet role changes go through `set-authority.ts`,
 which always names its recipient (Cyfrin audit #15).
 
-- **Operational** (delegable; allowance/cap-bounded): `direct_minter`, `direct_burner`, `rate_manager`,
-  `buffer_depositor`.
+- **Operational** (delegable): `direct_minter`, `direct_burner` (bounded by their allowances and
+  `max_supply`), `rate_manager` (bounded only by `MAX_RATE` and, until MONEY-763, the 1e24
+  `set_okum_multiplier` override), `buffer_depositor` (deposits its own USDC).
 - **Governance/safety** (keep): `pauser`, `unpauser`, `freezer`, `unfreezer`, `cap_manager`,
   `allowance_manager` (it caps the delegate's own roles), `buffer_withdrawer`.
 - **`role_admin`** stays with the owner: unconditional claw-back of every role in one tx each. The
@@ -575,10 +581,11 @@ which always names its recipient (Cyfrin audit #15).
 
 ### Orchestrator key and buffer
 
-The v1 orchestrator holds one KMS-backed Solana keypair with `buffer_depositor`, `rate_manager`,
-`direct_minter` and `direct_burner`, plus the matching EVM EOA roles
-([`../README.md` § Orchestrator runbook](../README.md#orchestrator-runbook)). There is no on-chain
-bridge state, nonce or refund flow.
+`rate_manager` sits on the rate key (Cloud KMS); `buffer_depositor` on the Fordefi treasury vault;
+`direct_minter` / `direct_burner` on the Fordefi Solana vault on devnet today, with the mainnet holder
+tracked in MONEY-765 ([`../README.md` § Key policy](../README.md#key-policy),
+[§ Orchestrator runbook](../README.md#orchestrator-runbook)). There is no on-chain bridge state, nonce
+or refund flow.
 
 Redemption availability is an operational property: keep `vault_usdc` topped up via `deposit_buffer`
 and alert well before depletion ([`../README.md` § Monitoring SLAs](../README.md#monitoring-slas)).

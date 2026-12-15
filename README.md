@@ -18,9 +18,10 @@ SVM in parallel, off-chain orchestrator coordinating both.
 agility:
 
 - **Orchestrator** coordinates all protocol operations. Never stores
-  private keys — constructs payloads and requests Cloud KMS signatures.
+  private keys — constructs payloads and requests signatures from Cloud KMS
+  keys or the Fordefi treasury vault (§ [Key policy](#key-policy)).
 - **Direct chain operations** — interacts directly with contracts via
-  KMS-signed transactions.
+  those signed transactions.
 - **Trust model** — openly centralized product for safe government
   yield. Users trust Oku Money to manage RWA backing and operate
   infrastructure responsibly. See
@@ -232,16 +233,35 @@ listed because the reason is not visible from the code alone.
 
 ## Cross-chain transfers (v1: off-chain orchestrated)
 
-No on-chain bridging in v1. Every transfer is the orchestrator
+No on-chain bridging in v1. Every transfer is the backend orchestrator
 performing a burn on the source chain and an equivalent mint on the
-destination, with **different mechanics per stack**:
+destination. The contracts support two EVM routes:
+
+- **(a) Reserve-mediated:** `LitePSM.redeemOkuM` on the source, then a
+  permissionless `LitePSM.mintOkuM` funded with that USDC on the destination.
+  No mint role is involved.
+- **(b) Direct:** `OkuMoney.burn` on the source and `OkuMoney.mint` on the
+  destination by an `OKUM_BURNER` / `OKUM_MINTER` holder, bounded by that
+  holder's `minterAllowance` and `maxSupply`.
+
+SVM ↔ SVM uses `burn_oku_m_direct` / `mint_oku_m_direct`. The mainnet route is
+tracked in MONEY-765.
 
 | Route | Source leg | Destination leg | Conserves |
 |---|---|---|---|
-| EVM ↔ EVM | `LitePSM.redeemOkuM` (user) → USDC out | orchestrator funds `LitePSM.mintOkuM` with that USDC | USDC, to ≤ 1 USDC-unit per bridge |
+| EVM ↔ EVM, route (a) | `LitePSM.redeemOkuM` (user) → USDC out | orchestrator funds `LitePSM.mintOkuM` with that USDC | USDC, to ≤ 1 USDC-unit per bridge |
+| EVM ↔ EVM, route (b) | `OkuMoney.burn` by the `OKUM_BURNER` holder | `OkuMoney.mint` by the `OKUM_MINTER` holder | dollar value; the backend sizes the mint and checks conservation |
 | SVM ↔ SVM | `burn_oku_m_direct` | `mint_oku_m_direct` | **raw OkuM, exactly 1:1** — no USDC intermediary, no multiplier rounding |
 | EVM → SVM | `redeemOkuM` → USDC | `mint_oku_m` (USDC-funded) | USDC |
 | SVM → EVM | `burn_oku_m_direct` | `mintOkuM` (orchestrator supplies USDC); `mintUsdOku` instead if the user wants usdOku | USDC |
+
+**What the backend does today** (testnets and the internal-test deployments).
+EVM cross-chain legs use route (b) from the Fordefi treasury vault: on the
+source, unwrap if the user holds usdOku, then `burn`; on the destination, `mint`,
+then wrap if the user wants usdOku. Legs are sized by dollar value, with a
+conservation check. Fiat mints are `OkuMoney.mint` from the vault; fiat redeems
+are unwrap plus `burn`. USDC deposits mint through `LitePSM.mintOkuM` /
+`mintUsdOku`.
 
 "USDC" in the table is the source and destination PSM's reserve. When the two
 reserves differ (a USDT-reserve EVM chain and a USDC chain), the orchestrator
@@ -249,10 +269,9 @@ converts between them off-chain between the legs; that conversion, and any
 spread on it, is outside the contracts.
 
 **`mintOkuM` / `mint_oku_m` are permissionless.** Any address with the reserve
-can call them; the orchestrator holds no privileged PSM mint authority
-on either stack. Orchestrator key compromise grants no mint privilege
-beyond its own reserve custody — and, on SVM, beyond
-`direct_minter_allowance`.
+can call them; route (a) needs no privileged PSM mint authority on either
+stack. A key that holds `OKUM_MINTER` (route (b)) or `direct_minter` can mint
+up to its allowance and `maxSupply` / `max_supply` without collateral.
 
 **Cross-chain conservation invariant (reserve-mediated routes, same reserve
 on both legs).** Stated in DOLLAR VALUE, not reserve units. A reserve-denominated
@@ -378,7 +397,7 @@ PSM-only pause halts SVM alone.
 
 1. **Pause all three contracts (PSM, OkuMoney, vault) on every chain**, not just the PSM.
    Every chain then hits the same gate and halts at the same absolute `rateEnd`: no
-   divergence. Pause is warm; unpause is cold.
+   divergence. Pause is the pause key; unpause is cold.
 2. **After the cold unpause, publish a fresh schedule** with the normal derive and
    `broadcastSchedule` flow. All chains are at the same multiplier, so the pre-state
    check passes. Chains stay paused for no longer than the cold key takes to sign.
@@ -405,7 +424,7 @@ the rest of the fleet keeps going, and with `LAGGING THE FLEET` once it has. Run
 on the monitoring cadence (§ Monitoring SLAs).
 
 1. **On `LAG IMMINENT`, stage the missing successor** with the normal broadcast. If it
-   cannot land before the chain's accrual stops, **pause that chain's PSM (warm key)
+   cannot land before the chain's accrual stops, **pause that chain's PSM (pause key)
    before then**: EVM `LitePSM.pause()` (`PSM_PAUSER`; leave OkuMoney unpaused so its
    rate writes still work), SVM `pause` (`pauser`). No mint is then ever priced below
    the fleet. On `LAGGING THE FLEET` (the moment has passed), pause it immediately.
@@ -483,7 +502,7 @@ inputs.
    calls, OP Stack `OptimismPortal` `TransactionDeposited` events with
    `to = LitePSM`.
 2. **Pause through the forced path, immediately.** A transaction sent to the
-   stalled sequencer will not land, so the automated pauser submits
+   stalled sequencer will not land, so the pause key submits
    `LitePSM.pause()` on L1: Arbitrum `Inbox.sendL2Message` carrying a signed L2
    transaction (then `SequencerInbox.forceInclusion` once the delay has passed,
    if the sequencer is still down); OP Stack `OptimismPortal.depositTransaction`
@@ -498,14 +517,13 @@ inputs.
    has drained. Run `checkMultiplierDrift` first: the chain's schedule must still
    match the fleet's.
 
-**The automated pauser.** Step 2 cannot wait for a multisig quorum, so each
-affected chain grants `PSM_PAUSER` on `LitePSM` (only that role, only that
-contract) to a dedicated automated key, alongside the warm multisig. It must be an
-**EOA** with the same address on L1 and L2: a contract (e.g. a Safe) sending
+**The forced-path pauser is the pause key.** Step 2 cannot wait for a multisig
+quorum. The pause key (§ RBAC) is an **EOA** with the same address on L1 and L2,
+and holds every `*_PAUSER` on that chain: a contract (e.g. a Safe) sending
 through the Arbitrum inbox or `OptimismPortal` is address-aliased on L2 and would
-not hold the role. Its blast radius is the warm tier's: denial of service only,
-since unpausing needs the cold key. Fund it with L1 ETH for the forced
-submission. Drill the full path (L1 submission, aliasing, execution order) on the
+not hold the role. The handover script grants it once MONEY-764 lands. Its blast
+radius is denial of service only, since unpausing needs the cold key. Fund it
+with L1 ETH for the forced submission. Drill the full path (L1 submission, aliasing, execution order) on the
 chain's testnet before launch.
 
 **What remains (accepted).** A mint submitted through the forced path *before*
@@ -535,7 +553,7 @@ allowances are separate and are **not** restored.
   compromised PSM contract or orchestrator USDC custody can have outstanding
   at once. Because redemptions refill it, it is **not** a cap on gross mint
   volume per week: the gross-volume and buffer alerts below replace that
-  circuit breaker, with a warm-key `pause()` as the response.
+  circuit breaker, with `pause()` by the pause key as the response.
 - **Setting 0 is still the off-switch:** a configured zero allowance has a
   zero limit, so redemptions never revive it.
 - **After the upgrade that introduces the limit,** the limit reads 0 on every
@@ -568,12 +586,12 @@ issuance, not a single loop); gross PSM mint volume (sum of `OkuMMinted` /
 
 | Metric | Alert threshold | Notes |
 |---|---|---|
-| Orchestrator token float (EVM) | Non-zero OkuM for > 1 h between batch cycles | EVM bridges use PSM-mediated USDC flow |
+| Orchestrator token float (EVM) | Non-zero OkuM for > 1 h between batch cycles | Route (a): value is held as USDC between legs, so OkuM left on the bridging account is a stuck leg |
 | PSM buffer | < 2 × expected daily redemption volume | A depleted buffer reverts redeems with `InsufficientBuffer` on both stacks |
 | Minter allowance | < 10 % of its configured limit | Tracks net outstanding PSM issuance; redemptions refill it |
-| Gross PSM mint volume | Rolling 24 h mint volume > 2 × expected | Replaces the gross-volume circuit breaker the allowance no longer provides; respond with warm-key `pause()` |
+| Gross PSM mint volume | Rolling 24 h mint volume > 2 × expected | Replaces the gross-volume circuit breaker the allowance no longer provides; respond with `pause()` by the pause key |
 | Pause state | PSM paused for > 15 min unexpectedly | Buffer top-ups are blocked while paused; unpause (cold) first |
-| Lag alarm | `checkMultiplierDrift` reports `LAG IMMINENT` or `LAGGING THE FLEET` | `LAG_ALARM_HOURS` (default 6) before a chain stops accruing ahead of the fleet. Stage its successor, or pause its PSM (warm) before then: § Chain lagging the fleet |
+| Lag alarm | `checkMultiplierDrift` reports `LAG IMMINENT` or `LAGGING THE FLEET` | `LAG_ALARM_HOURS` (default 6) before a chain stops accruing ahead of the fleet. Stage its successor, or pause its PSM (pause key) before then: § Chain lagging the fleet |
 | L2 sequencer / clock lag | No new L2 block for > 60 s, or `block.timestamp` > 60 s behind wall clock, on Arbitrum / OP / Base; or forced L1 traffic to `LitePSM` | Automated `LitePSM.pause()` through the forced path, then hold until caught up: § L2 sequencer outage |
 | Minting left closed | PSM minter allowance 0 on a chain whose schedule and multiplier match the fleet | A finished catch-up or new chain whose minting was never reopened; destination bridge legs to it stall |
 
@@ -587,23 +605,32 @@ cadence well under its 60 s threshold. PagerDuty for "token float", "PSM buffer"
 
 #### Orchestrator security
 
-- The orchestrator key has **no mint authority on EVM** (`OKUM_MINTER` is held
-  by contracts); compromise cannot mint beyond the key's own USDC holdings.
-- **EVM roles:** `OKUM_RATE_MANAGER` (governs both OkuM and UsdOku — the vault has no
-  rate of its own), `PSM_BUFFER_DEPOSITOR`.
-- **SVM roles:** `rate_manager`, `buffer_depositor`. `direct_minter` / `direct_burner`
-  are assigned independently on mainnet (`MAINNET_DIRECT_MINTER` /
-  `MAINNET_DIRECT_BURNER`, unset = disabled; `SVM/oku-programs/scripts/config/authorities.ts`).
-  Whichever key holds them performs SVM bridge mint/burn and bears the
-  `direct_minter_allowance` / `direct_burner_allowance` blast radius.
-- Compromise allows multiplier manipulation — material but bounded by
-  `MAX_RATE` / `MAX_MULTIPLIER` (`AUTHORITY-MATRIX.md` §3-A). It cannot withdraw
-  the buffer: `*_BUFFER_WITHDRAWER` and every `*_UNPAUSER` are cold.
-- On suspected compromise rotate the key immediately. The emergency lever is
-  pausing **every** contract on every chain at once (warm multisig), coordinated
-  by the backend: on EVM that means OkuMoney as well as LitePSM and OkuDollar,
-  because the rate setters and `setOkuMMultiplier` honour OkuMoney's pause only.
-  Pausing just the PSMs does not stop a compromised rate key.
+The orchestrator is a backend process, not a role holder. The keys it signs
+with follow § RBAC [Key policy](#key-policy):
+
+- **Rate key** (Cloud KMS): `OKUM_RATE_MANAGER` / `rate_manager` (governs both
+  OkuM and UsdOku; the vault has no rate of its own). Compromise allows
+  streaming up to `MAX_RATE`; until MONEY-763 it also allows the
+  `setOkuMMultiplier` / `set_okum_multiplier` override up to `MAX_MULTIPLIER`
+  (`AUTHORITY-MATRIX.md` §3-A).
+- **Pause key** and **blacklist key** (Cloud KMS): denial of service only; the
+  cold multisig reverses both.
+- **Fordefi treasury vault:** `PSM_BUFFER_DEPOSITOR` / `buffer_depositor`, and
+  mint/burn roles if granted (MONEY-765).
+- **Mint authority on EVM:** none under route (a). If a key holds `OKUM_MINTER`
+  (route (b)), it can mint up to its `minterAllowance` and `maxSupply`, both set
+  by the cold multisig. On SVM, the `direct_minter` / `direct_burner` holder
+  bears the `direct_minter_allowance` / `direct_burner_allowance` blast radius
+  (`MAINNET_DIRECT_MINTER` / `MAINNET_DIRECT_BURNER`, unset = disabled;
+  `SVM/oku-programs/scripts/config/authorities.ts`).
+- None of these keys can withdraw the buffer: `*_BUFFER_WITHDRAWER` and every
+  `*_UNPAUSER` are cold.
+- On suspected compromise rotate the compromised key immediately. The emergency
+  lever is pausing **every** contract on every chain at once, which the pause
+  key does, coordinated by the backend: on EVM that means OkuMoney as well as
+  LitePSM and OkuDollar, because the rate setters and `setOkuMMultiplier` honour
+  OkuMoney's pause only. Pausing just the PSMs does not stop a compromised rate
+  key.
 - **No two concurrent orchestrator instances** may process the same bridge
   request; nonce / event-ID dedup is the orchestrator's responsibility.
 
@@ -616,41 +643,131 @@ burning, pausing, unpausing, upgrading and so on, so one key's compromise
 reaches only what its roles reach. The full list is `EVM/src/lib/Roles.sol`
 and `SVM/oku-programs/programs/lite-psm/src/roles.rs`.
 
-| Entity | EVM Roles | SVM Roles |
+### Key policy
+
+Decided 2026-12-15. It applies to every mainnet deployment.
+
+1. **Admin and upgrade live only on the cold multisig:** EVM `DEFAULT_ADMIN_ROLE`
+   and every `*_UPGRADER`; SVM `role_admin` and the BPF upgrade authority.
+2. **Every chain of bounds ends at a code constant or the cold multisig.** Roles
+   that set the top bound (`OKUM_CAP_MANAGER` / `cap_manager`), move reserves out
+   (`PSM_BUFFER_WITHDRAWER` / `buffer_withdrawer`, `VAULT_RESCUER`) or reverse a
+   fail-safe (`*_UNPAUSER` / `unpauser`, `OKUM_UNBLACKLISTER` / `unfreezer`) also
+   stay on the cold multisig.
+3. **Any other role may sit on an automated key (Cloud KMS)** when both hold:
+   - the key holds only that one job's roles: one key per job, never shared
+     across jobs. A job may cover the same role family on several contracts; the
+     pause key holds all three `*_PAUSER`, so one key halts every contract.
+   - its worst case is bounded on-chain by a code constant or by a value a
+     different, colder key sets, or is a fail-safe (pause, blacklist/freeze) that
+     a cold role reverses.
+4. **Roles that hold or pull funds sit on the Fordefi treasury vault**, not on a
+   bare KMS address: `PSM_BUFFER_DEPOSITOR` / `buffer_depositor`, and any
+   uncollateralised minter/burner. The vault is MPC custody with policy rules, an
+   independent API approver and human approval above thresholds.
+5. **Distinct keys count only as distinct trust domains.** No single identity
+   (service account, CI deploy identity, person) may be able to sign with both a
+   key and the key that sets its bound. Enforced off-chain (backend IAM, Fordefi
+   policy), outside this repo.
+6. **No role compounding:** `OKUM_MINTER` + `OKUM_ALLOWANCE_MANAGER` +
+   `OKUM_CAP_MANAGER` never on one key (`AUTHORITY-MATRIX.md` §3-D). Testnets and
+   the internal-test deployments are a deliberate waiver (below).
+
+The rate key is the one exception today. It passes rule 3 only after the decided
+contract change: an on-chain `MAX_RATE` of 15.00 % APY
+(`1000000004431822129` per second), and `setOkuMMultiplier` /
+`set_okum_multiplier` moved to its own cold-held role. Tracked in MONEY-763;
+until then `AUTHORITY-MATRIX.md` §3-A stands.
+
+On SVM, `role_admin` and the BPF upgrade authority use a cold address distinct
+from the cold address that holds the cold granular roles (for example two vault
+indexes of one Squads multisig): the program never lets a granular role equal
+`role_admin` (`AUTHORITY-MATRIX.md` §3-G).
+
+### Mainnet holders
+
+Per-role bounds and holders: [`AUTHORITY-MATRIX.md` § Mainnet target](AUTHORITY-MATRIX.md#mainnet-target).
+
+| Tier | EVM roles | SVM roles |
 |---|---|---|
-| Cold Multisig | DEFAULT_ADMIN_ROLE, all `*_UNPAUSER`, all `*_UNBLACKLISTER`, OKUM_CAP_MANAGER, OKUM_ALLOWANCE_MANAGER, all `*_UPGRADER`, PSM_BUFFER_WITHDRAWER, VAULT_RESCUER | role_admin, unpauser, unfreezer, cap_manager, allowance_manager, buffer_withdrawer |
-| Warm Multisig | all `*_PAUSER`, all `*_BLACKLISTER` | pauser, freezer |
-| Orchestrator | OKUM_RATE_MANAGER, PSM_BUFFER_DEPOSITOR | rate_manager, buffer_depositor |
-| Automated L2 pauser (Arbitrum / OP / Base) | PSM_PAUSER on LitePSM only, an EOA (§ L2 sequencer outage) | — |
-| Bridge backend | — | direct_minter, direct_burner (separate keys; may be unset) |
-| LitePSM | OKUM_MINTER, OKUM_BURNER | Mint authority on OkuM Token-2022 mint |
+| Cold multisig (Safe; Squads cold admin vault + cold operations vault) | `DEFAULT_ADMIN_ROLE`, all `*_UPGRADER`, `OKUM_CAP_MANAGER`, `OKUM_ALLOWANCE_MANAGER`, `PSM_BUFFER_WITHDRAWER`, `VAULT_RESCUER`, all `*_UNPAUSER`, `OKUM_UNBLACKLISTER` (both tokens) | Admin vault: `role_admin`, BPF upgrade authority. Operations vault: `cap_manager`, `allowance_manager`, `buffer_withdrawer`, `unpauser`, `unfreezer` |
+| Rate key (Cloud KMS) | `OKUM_RATE_MANAGER` | `rate_manager` |
+| Pause key (Cloud KMS, EOA) | `OKUM_PAUSER`, `VAULT_PAUSER`, `PSM_PAUSER` | `pauser` |
+| Blacklist key (Cloud KMS) | `OKUM_BLACKLISTER` (OkuMoney and OkuDollar) | `freezer` |
+| Fordefi treasury vault | `PSM_BUFFER_DEPOSITOR`; bounded `OKUM_MINTER` / `OKUM_BURNER` tracked in MONEY-765 | `buffer_depositor`; `direct_minter` / `direct_burner` tracked in MONEY-765 |
+| LitePSM / `lite_psm` PDA | `OKUM_MINTER`, `OKUM_BURNER` (collateralised) | Mint authority on the OkuM Token-2022 mint |
+
+Bound chains, EVM:
+
+```mermaid
+flowchart TD
+  COLD["Cold multisig"] -->|setMaxSupply| CAP["maxSupply"]
+  COLD -->|configureMinterAllowance| ALW["minterAllowance"]
+  CAP -->|caps| MINT["All OkuM minting"]
+  ALW -->|bounds| PSM["LitePSM mint"]
+  ALW -->|bounds| OM["Any other OKUM_MINTER"]
+  K["MAX_RATE, MAX_RATE_WINDOW"] -->|"bound, after MONEY-763"| RATE["Rate key"]
+  PAUSE["Pause key"] -->|pause| P["Paused contracts"]
+  COLD -->|unpause| P
+  BL["Blacklist key"] -->|blacklist| B["Blacklisted address"]
+  COLD -->|unblacklist| B
+  FD["Fordefi treasury vault"] -->|"depositBuffer, own USDC"| BUF["PSM buffer"]
+```
+
+Bound chains, SVM:
+
+```mermaid
+flowchart TD
+  ADM["Cold admin vault"] -->|set_authority| ROLES["Every role slot"]
+  OPS["Cold operations vault"] -->|set_max_supply| CAP["max_supply"]
+  OPS -->|set_minter_allowance| ALW["minter_allowance"]
+  OPS -->|set_direct_minter_allowance| DALW["direct_minter_allowance"]
+  CAP -->|caps| MINT["All OkuM minting"]
+  ALW -->|bounds| PSM["lite_psm PSM mint"]
+  DALW -->|bounds| DM["direct_minter"]
+  K["MAX_RATE, MAX_RATE_WINDOW_SECONDS"] -->|"bound, after MONEY-763"| RATE["Rate key"]
+  PAUSE["Pause key"] -->|pause| P["Paused PSM"]
+  OPS -->|unpause| P
+  FRZ["Blacklist key"] -->|freeze_account| F["Frozen account"]
+  OPS -->|thaw_account| F
+  FD["Fordefi treasury vault"] -->|"deposit_buffer, own USDC"| BUF["vault_usdc"]
+```
 
 `unfreezer` on SVM is the counterpart of EVM's `OKUM_UNBLACKLISTER` and is cold
-on both stacks. The automated L2 pauser is granted by the cold admin after the handover
-on each rollup chain; it is not part of `grantRolesMainnet.ts`. The EVM mainnet split is encoded in
-`EVM/scripts/operator/grantRolesMainnet.ts`; the SVM split in
-`scripts/config/authorities.ts` (`MAINNET_*` env vars). Handover order:
-§ Mainnet ceremony.
+on both stacks. On Arbitrum / OP / Base the pause key is also the forced-path
+pauser (§ L2 sequencer outage).
 
-**Devnet/testnet delegation.** The table above is the mainnet target
-model, implemented by `EVM/scripts/operator/grantRolesMainnet.ts` and (on
-SVM) by `initialize` with the `MAINNET_*` authorities (`AUTHORITY-MATRIX.md`
-§2, §5). On devnet/testnet both stacks instead delegate *operational* roles to a
-coworker- or CI-owned key while governance/safety roles and
-`role_admin` / `DEFAULT_ADMIN_ROLE` stay with the deployer/owner. This is
-a **deliberate testnet-only divergence** from the threat model below, safe
-only because testnet OkuM is backed by MockUSDC and has no value:
+The grant scripts (`EVM/scripts/operator/grantRolesMainnet.ts`,
+`SVM/oku-programs/scripts/config/authorities.ts`) still implement the earlier
+cold / warm / orchestrator split: a warm multisig holds the pausers and
+blacklisters, an orchestrator key holds the rate manager and buffer depositor,
+and one cold address holds both `role_admin` and the SVM cold granular roles.
+Aligning them is tracked in MONEY-764. Mainnet must not be handed over with the
+old mapping. Handover order: § Mainnet ceremony.
 
-- **EVM** — `grantRoles.ts` gives one operator EOA everything needed to
-  operate the protocol (its role list is in the script header) and leaves
-  the deployer exactly two things: the ability to **upgrade**, and literal **ownership**
+**Devnet/testnet delegation.** The tables above are the mainnet target
+model (`AUTHORITY-MATRIX.md` §2, §5). On devnet/testnet both stacks instead
+delegate *operational* roles to the instance's treasury or a coworker- or
+CI-owned key while `role_admin` / `DEFAULT_ADMIN_ROLE` and the upgrade
+authority stay with the deployer/owner. This is a **deliberate waiver** of the
+key policy:
+
+- **EVM** — `grantRoles.ts` gives the instance's treasury (the Fordefi
+  treasury vault of that backend environment, `MASTER_EOA` in the script) the
+  18 operational roles in its `ROLE_MAP` and leaves the deployer exactly two
+  things: the ability to **upgrade**, and literal **ownership**
   (`DEFAULT_ADMIN_ROLE`, the role-admin for every granted role), which is
   what lets it revoke the lot unilaterally. Consequences stated plainly:
   holding `OKUM_MINTER` + `OKUM_ALLOWANCE_MANAGER` + `OKUM_CAP_MANAGER`
   together means **no on-chain ceiling on what that key can mint**, and
   `PSM_BUFFER_WITHDRAWER` lets it drain the reserve buffer. `grantRoles.ts`
-  therefore **hard-refuses mainnet with no override**. Full grant list and
-  rationale: [`EVM/README.md` § Role Grants Policy](EVM/README.md#role-grants-policy).
+  refuses mainnet unless `INTERNAL_TESTING_MAINNET=true` and
+  `YES_MAINNET=true` are set on `bsc` or `arbitrum`
+  (`EVM/scripts/utils/mainnetGuard.ts`). That opt-in was used for the
+  internal-test deployments on Arbitrum One and BSC, which therefore carry
+  the waiver on real-USDC chains; revoking those grants is tracked in
+  MONEY-766. Full grant list and rationale:
+  [`EVM/README.md` § Role Grants Policy](EVM/README.md#role-grants-policy).
 - **SVM** — `scripts/admin/grant-roles.ts --delegate=<pubkey>` moves only
   `direct_minter`, `direct_burner`, `rate_manager`, `buffer_depositor`, and will
   never touch the governance/safety set or `role_admin`. Like `grantRoles.ts` it
@@ -690,15 +807,14 @@ protection *against* the company. Read every "cannot" below in that light.
 **Per-path blast radius, guards and reversibility:
 [`AUTHORITY-MATRIX.md`](AUTHORITY-MATRIX.md).** That file is canonical; where it
 and this README disagree, the contract source wins. The tiering below is the
-organisational model it assumes (role names per the RBAC table above).
+organisational model it assumes (§ [Key policy](#key-policy), § [Mainnet holders](#mainnet-holders)).
 
 | Tier | Key material | Shape of the worst case |
 |---|---|---|
-| **Cold Multisig** | Squads / Safe, hardware-backed quorum | Total. Upgrade replaces all logic with no timelock. **Do not read `maxSupply` or `minterAllowance` as a bound on this tier** — it sets both. |
-| **Warm Multisig** | Lower quorum, faster to sign | Denial of service only. Pause is a **one-way door** — unpausing needs cold. No access to funds or parameters. |
-| **Automated L2 pauser** | Dedicated EOA, automated (Arbitrum / OP / Base only) | `PSM_PAUSER` on `LitePSM` only, for the forced-path pause in § L2 sequencer outage. Same as the warm tier: denial of service only. |
-| **Orchestrator** | KMS-backed, automated | Can ratchet the multiplier toward `MAX_MULTIPLIER`, inflating dollar value beyond actual backing. Cannot mint on EVM (`OKUM_MINTER` is held by contracts), cannot drain the buffer, cannot touch roles or upgrades. |
-| **Protocol contracts** | n/a | Mint only from inside `mintOkuM` / `mintUsdOku` (LitePSM); burn only from the redeem paths — bounded by `minterAllowance` and `maxSupply`, which the cold tier can raise. |
+| **Cold multisig** | Squads / Safe, hardware-backed quorum | Total. Upgrade replaces all logic with no timelock. **Do not read `maxSupply` or `minterAllowance` as a bound on this tier** — it sets both. |
+| **Automated keys** | Cloud KMS: rate key, pause key, blacklist key; one key per job | Rate key: streams yield up to `MAX_RATE`, and until MONEY-763 can ratchet the multiplier toward `MAX_MULTIPLIER` (1e24), inflating dollar value beyond backing (`AUTHORITY-MATRIX.md` §3-A). Pause key and blacklist key: denial of service only; the cold multisig reverses both. None can withdraw the buffer or touch roles or upgrades. |
+| **Fordefi treasury vault** | MPC custody with policy rules and approvals | Buffer deposits from its own USDC. If it holds `OKUM_MINTER` / `direct_minter` (MONEY-765), mint without collateral up to its allowance and `maxSupply`, both set by the cold multisig. |
+| **Protocol contracts** | n/a | Collateralised mints only, from inside `mintOkuM` / `mintUsdOku` (LitePSM); burn only from the redeem paths. Bounded by the PSM's `minterAllowance` and `maxSupply`, which the cold tier can raise. |
 
 **The one bound that is structural rather than administrative:** the multiplier
 is monotonically non-decreasing on both stacks. No key, at any quorum, can move
@@ -762,8 +878,8 @@ Each stack's README documents its own internal layout.
 
 Complete guide for deploying OkuMoney on EVM chains + Solana, and
 exercising the on-chain protocol end-to-end. v1 cross-chain transfers
-are off-chain orchestrator-mediated (PSM mint/burn) — there is no
-on-chain bridge.
+are off-chain orchestrator-mediated (PSM or direct mint/burn; § Cross-chain
+transfers) — there is no on-chain bridge.
 
 > Authoritative deployment state lives in
 > [`testnet-addresses.json`](testnet-addresses.json) at the repo root,
@@ -779,6 +895,26 @@ on-chain bridge.
 > (tracked, live `<chain>` keys only). Local-fork runs write `fork:<chain>`
 > entries to the gitignored `EVM/scripts/config/addresses.local.json`, so
 > ephemeral fork addresses never dirty the tracked file.
+
+### Deployment instances
+
+`OKU_INSTANCE` selects an independent set of proxies (EVM) or programs (SVM) on
+the same chain. Unset means `staging`, the deployment that predates instances;
+its address-book keys, salts and files are unchanged. Any other instance uses:
+
+- **EVM:** address-book key `<instance>:<chain>`; proxy salts
+  `okumoney.<version>.<instance>.<Name>.proxy`. Implementations and MockUSDC keep
+  unscoped salts and are shared between instances.
+- **SVM:** its own program ID (`PsmConfig` is a singleton PDA);
+  `deployments/<instance>/<network>.json`; program keypair
+  `target/deploy-<instance>/lite_psm-keypair.json`.
+- **Registry:** `testnet-addresses.json` → `instances.<instance>`.
+
+`grantRoles.ts` and SVM `authorities.ts` resolve the instance's treasury
+(`INSTANCE_MASTER_EOAS` in `EVM/scripts/config/chains.ts`, `INSTANCE_SVM_TREASURIES`
+in `SVM/oku-programs/scripts/config/instance.ts`; overrides `MASTER_EOA` /
+`SVM_TREASURY`). Current instances: `staging`, `dev` (2026-12-01). Source:
+`EVM/scripts/config/instance.ts`, `SVM/oku-programs/scripts/config/instance.ts`.
 
 ### Prerequisites
 
@@ -983,7 +1119,8 @@ procedure bounds the exposure:
 
 1. **A fresh key per chain family, used once.** Generate the EVM deployer and the Solana
    deployer keypair on a clean machine you control, never reuse a key that has held other
-   funds or roles, and never use a cold, warm or orchestrator key as a deployer. A key that
+   funds or roles, and never use a cold, automated (rate, pause, blacklist) or treasury key
+   as a deployer. A key that
    has already touched a plaintext file on a synced, backed-up or shared machine counts as
    burned: replace it before the deploy.
 2. **Keep it out of files and history.** Pass the EVM key for one command only (`read -rs
@@ -1007,6 +1144,10 @@ procedure, not a tooling change.
 
 #### Role hand-off
 
+Before any mainnet hand-off, `grantRolesMainnet.ts` and `authorities.ts` must be
+aligned with the key policy (MONEY-764) and the mint model decided (MONEY-765).
+The steps below describe the scripts' mechanics.
+
 The **deployer** is the key that ran the deploy: on EVM it holds
 `DEFAULT_ADMIN_ROLE` and every granular role `initialize` gave it; on SVM it is
 `role_admin` and BPF upgrade authority. Hand over in this order, verifying each
@@ -1016,9 +1157,9 @@ step on-chain before the next. Dry-run first (`DRY_RUN=1` on EVM,
 **EVM, per chain.**
 
 1. **Run 1:** `grantRolesMainnet.ts`. It checks LitePSM holds `OKUM_MINTER` /
-   `OKUM_BURNER` and grants the cold / warm / orchestrator sets from the RBAC
-   table. It then **stops with exit code 2 and strips nothing**, printing for
-   each contract the `revokeRole(DEFAULT_ADMIN_ROLE, <deployer>)` call to send
+   `OKUM_BURNER` and grants the role sets in its `buildRoleMap` (today the
+   earlier cold / warm / orchestrator split; MONEY-764). It then **stops with
+   exit code 2 and strips nothing**, printing for each contract the `revokeRole(DEFAULT_ADMIN_ROLE, <deployer>)` call to send
    from the cold multisig. The roles are single-step (no accept step), so
    holding `DEFAULT_ADMIN_ROLE` proves nothing about whether anyone can sign as
    the cold address on this chain; a typo, or a Safe not yet deployed there,
@@ -1050,28 +1191,30 @@ step on-chain before the next. Dry-run first (`DRY_RUN=1` on EVM,
 their final holders (`MAINNET_*` env vars via `authorities.ts`), but forces
 `role_admin` = deployer, because the signer must be the BPF upgrade authority
 (`contexts/init.rs`). `deployments/<network>.json` records the *intended*
-authorities, not on-chain state.
+authorities, not on-chain state. The `role_admin` target below is the **cold
+admin vault**, distinct from the cold operations vault that holds the cold
+granular roles (§ [Key policy](#key-policy); `AUTHORITY-MATRIX.md` §3-G).
 
 1. **Propose** from the deployer. This only writes `pending_role_admin`;
    `cancel_role_admin_transfer` aborts it.
 
    ```bash
    NETWORK=mainnet-beta tsx scripts/admin/set-authority.ts \
-     --role=roleAdmin --new=<SQUADS_COLD_VAULT> --yes-i-mean-it-on-mainnet
+     --role=roleAdmin --new=<SQUADS_COLD_ADMIN_VAULT> --yes-i-mean-it-on-mainnet
    ```
 
-2. **Accept** with `accept_role_admin`, signed by the cold Squads vault:
+2. **Accept** with `accept_role_admin`, signed by the cold admin vault:
    `npm run admin:accept-role-admin -- --emit` prints the instruction for the
    Squads vault transaction.
-3. **Verify** on-chain: `PsmConfig.role_admin` is the cold vault and
+3. **Verify** on-chain: `PsmConfig.role_admin` is the cold admin vault and
    `pending_role_admin` is the zero pubkey.
 4. **Only then** transfer the BPF upgrade authority
-   (`scripts/admin/set-upgrade-authority.ts`), so the deployer remains a
-   recovery path until the cold tier has proven it can sign:
+   (`scripts/admin/set-upgrade-authority.ts`) to the cold admin vault, so the
+   deployer remains a recovery path until the cold tier has proven it can sign:
 
    ```bash
    NETWORK=mainnet-beta npm run admin:set-upgrade-authority -- --program=<LITE_PSM_PROGRAM> \
-     --new-authority=<SQUADS_COLD_VAULT> --confirm=<SQUADS_COLD_VAULT> --yes-i-mean-it-on-mainnet
+     --new-authority=<SQUADS_COLD_ADMIN_VAULT> --confirm=<SQUADS_COLD_ADMIN_VAULT> --yes-i-mean-it-on-mainnet
    ```
 
    (The raw CLI form needs `--skip-new-upgrade-authority-signer-check`, since a
@@ -1111,10 +1254,10 @@ PSM mint stall; redemptions are open throughout. SVM direct mints are not affect
 
 ### Security notes
 
-1. **Testnet collapses roles onto convenience keys.** On EVM the deployer holds everything `initialize` granted (operational roles optionally delegated by `grantRoles.ts`). On SVM the deployer is only `role_admin` / upgrade authority and the 9 granular roles sit on `keys/devnet-authority.json`. Production MUST use a separate KMS-backed orchestrator and the split topology above.
+1. **Testnet collapses roles onto convenience keys.** On EVM the deployer holds everything `initialize` granted (operational roles optionally delegated by `grantRoles.ts`). On SVM the deployer is only `role_admin` / upgrade authority and the 9 granular roles sit on `keys/devnet-authority.json`. Production MUST follow § [Key policy](#key-policy).
 2. **Never commit `.env` files** or private keys to git.
 3. **RPC reliability** — Alchemy preferred for live runs; public RPCs can lag on nonce / mempool state.
-4. **No on-chain bridge in v1.** Cross-chain replay/refund protection is the orchestrator's responsibility — the protocol surface is just PSM mint/burn.
+4. **No on-chain bridge in v1.** Cross-chain replay/refund protection is the orchestrator's responsibility — the protocol surface is PSM mint/redeem and role-gated mint/burn.
 5. **EVM reserve token (USDC or USDT) should not carry a transfer callback.** `LitePSM` is reviewed against a plain ERC-20 (its user paths are `nonReentrant` as defence in depth); `initialize` validates only `decimals() <= 18` and cannot verify this on-chain. Circle USDC, Tether USDT and their canonical bridged variants have no such callback; confirm this holds for whatever token is configured on any new chain before deploying, particularly a non-canonical or custom-bridged variant. A transfer fee (Tether's legacy Ethereum contract can enable one) is tolerated: mints and buffer deposits credit the received balance, and a payout fee is borne by the recipient. See [`EVM/README.md` § Accepted Risks #14](EVM/README.md#14-reserve-token-usdc-or-usdt).
 
 ### Chain IDs

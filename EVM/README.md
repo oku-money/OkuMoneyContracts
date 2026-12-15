@@ -850,12 +850,14 @@ pre-flight/recovery runbook) is documented once in
 [`../README.md` § Cross-chain transfers](../README.md#cross-chain-transfers-v1-off-chain-orchestrated).
 EVM-side facts:
 
-- In production `LitePSM` is the only `OKUM_MINTER` holder on every chain (after
-  `grantRolesMainnet` renounces the deployer's `initialize` grant) and the sole
-  user-facing mint/burn surface. A transfer is `redeemOkuM` on chain A, then the
-  orchestrator's `mintOkuM` on chain B against its own USDC custody.
-- `mintOkuM` is **permissionless**; the orchestrator's only privilege on this
-  path is that custody, and it rebalances PSM buffers operationally.
+- `LitePSM` is the sole user-facing mint/burn surface. The contracts support two
+  cross-chain routes: (a) `redeemOkuM` on chain A, then the orchestrator's
+  `mintOkuM` on chain B against its own USDC custody; (b) `OkuMoney.burn` on
+  chain A and `OkuMoney.mint` on chain B by an `OKUM_BURNER` / `OKUM_MINTER`
+  holder, bounded by its `minterAllowance` and `maxSupply`. The mainnet route is
+  tracked in MONEY-765.
+- `mintOkuM` is **permissionless**; on route (a) the orchestrator's only
+  privilege is that custody, and it rebalances PSM buffers operationally.
 - No on-chain signature verification, EIP-712 request, or refund flow in v1.
 
 ---
@@ -943,20 +945,21 @@ The two scripts are NOT interchangeable. They implement different threat models:
 
 | | `grantRoles.ts` | `grantRolesMainnet.ts` |
 |---|---|---|
-| Target | `MASTER_EOA` (single testnet operator key) | Cold Multisig / Warm Multisig / Orchestrator (3-key topology, from `MAINNET_COLD_MULTISIG` / `MAINNET_WARM_MULTISIG` / `MAINNET_ORCHESTRATOR` env vars) |
+| Target | `MASTER_EOA`: the instance's treasury, the Fordefi treasury vault of that backend environment (`README.md` § Deployment instances) | Today the earlier cold / warm / orchestrator split (`MAINNET_COLD_MULTISIG` / `MAINNET_WARM_MULTISIG` / `MAINNET_ORCHESTRATOR`); alignment with [`../README.md` § Key policy](../README.md#key-policy) is tracked in MONEY-764 |
 | Grants | The operational (non-admin, non-upgrader) roles in its `ROLE_MAP`, including `OKUM_MINTER` / `OKUM_BURNER` / `OKUM_ALLOWANCE_MANAGER` / `OKUM_CAP_MANAGER`, plus a `configureMinterAllowance` call so the mint grant is usable | The production RBAC split in its `buildRoleMap` (see [`AUTHORITY-MATRIX.md`](../AUTHORITY-MATRIX.md)) |
 | `DEFAULT_ADMIN_ROLE` / `*_UPGRADER` | Never granted: stays on the deployer | Cold Multisig only; the cold multisig itself revokes the deployer's admin between two runs, and the script proceeds only on that `RoleRevoked` log |
-| Runs on mainnet? | **Refuses unconditionally** (see its NatSpec header) | Yes (its purpose) |
+| Runs on mainnet? | Refused, except `INTERNAL_TESTING_MAINNET=true` plus `YES_MAINNET=true` on `bsc` / `arbitrum` (`scripts/utils/mainnetGuard.ts`); used for the internal-test deployments | Yes (its purpose) |
 
 Two EVM-specific points; the per-role blast radius is canonical in
 [`AUTHORITY-MATRIX.md`](../AUTHORITY-MATRIX.md):
 
-- **`OKUM_MINTER` / `OKUM_BURNER` are never held by an EOA in the production
-  model**: only `LitePSM` holds them, once `grantRolesMainnet` has the deployer
-  renounce the pair `initialize` granted it. `grantRoles.ts` breaks this deliberately,
-  on testnet only, to give an operator SVM-equivalent direct mint/burn; that is
-  why it refuses to broadcast on any mainnet network instead of offering an
-  override.
+- **`OKUM_MINTER` / `OKUM_BURNER`:** `LitePSM` holds both. Whether the treasury
+  vault (an MPC vault, not an EOA) also holds a bounded pair on mainnet is
+  tracked in MONEY-765; `grantRolesMainnet.ts` currently grants them to LitePSM
+  only, and has the deployer renounce the pair `initialize` granted it.
+  `grantRoles.ts` gives the treasury an unbounded pair (it also gets
+  `OKUM_ALLOWANCE_MANAGER` and `OKUM_CAP_MANAGER`) on testnets and the
+  internal-test deployments; revoking it there is tracked in MONEY-766.
 - **A role grant alone does not enable minting.** `OkuMoney.mint` gates on
   *both* `onlyRole(OKUM_MINTER)` and the `minterAllowance` mapping, which
   `initialize` populates for nobody. A grant without `configureMinterAllowance`
@@ -1087,7 +1090,7 @@ mistake, which is why those arms are uncovered (§ Forge coverage notes).
 ### 6. No on-chain bridge
 
 There is no bridge contract, adapter, interface or role constant in `src/`.
-Cross-chain transfers are orchestrator-mediated PSM mint/redeem, so replay
+Cross-chain transfers are orchestrator-mediated (PSM mint/redeem, or role-gated mint/burn), so replay
 protection, refunds and rate-limiting are off-chain responsibilities
 (§ Cross-Chain Transfers).
 
@@ -1210,8 +1213,8 @@ discontinuity, which is why `lastOverrideBlock` and
 
 With both surfaces frozen before the call and until after it, neither residual
 can land. Cost: PSM/vault unavailability for the ceremony, and on the mainnet
-topology coordination across tiers (pause on the Warm Multisig, unpause on the
-Cold Multisig). Appropriate for an emergency lever, not routine operation.
+topology coordination across tiers (pause on the pause key, unpause on the
+cold multisig). Appropriate for an emergency lever, not routine operation.
 
 ### 12. Blacklist parity with Circle FiatToken
 

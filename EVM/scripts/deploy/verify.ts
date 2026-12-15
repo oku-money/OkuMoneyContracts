@@ -11,6 +11,7 @@ import { run, upgrades } from "hardhat";
 import { loadAddressBook } from "../utils/addressBook";
 import { getNetworkName } from "../config/chains";
 import { logger } from "../utils/logger";
+import { instanceBookKey } from "../config/instance";
 
 const VERIFIABLE_NETWORKS = [
   "sepolia",
@@ -83,9 +84,10 @@ async function main() {
 
   logger.header(`Verifying Contracts on ${networkName}`);
 
-  const addresses = loadAddressBook()[networkName];
+  const bookKey = instanceBookKey(networkName);
+  const addresses = loadAddressBook()[bookKey];
   if (!addresses || Object.keys(addresses).length === 0) {
-    throw new Error(`No addresses found for network ${networkName}`);
+    throw new Error(`No addresses found for book key ${bookKey}`);
   }
 
   console.log("\nDeployed contracts:");

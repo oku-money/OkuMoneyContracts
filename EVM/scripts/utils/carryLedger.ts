@@ -18,6 +18,7 @@
 import fs from "fs";
 import path from "path";
 import type { RateWithCarry } from "./yieldRate";
+import { instanceScopedPath } from "../config/instance";
 
 /**
  * One epoch's rate derivation, recorded for audit + cumulative reporting.
@@ -143,7 +144,7 @@ function writeLedger(ledgerPath: string, ledger: CarryLedgerEntry[]): void {
   fs.renameSync(tmp, ledgerPath);
 }
 
-const DEFAULT_LEDGER_PATH = path.join(__dirname, "../config/carryLedger.json");
+const DEFAULT_LEDGER_PATH = instanceScopedPath(path.join(__dirname, "../config/carryLedger.json"), "file");
 
 /**
  * Write one entry per EPOCH, not per invocation.

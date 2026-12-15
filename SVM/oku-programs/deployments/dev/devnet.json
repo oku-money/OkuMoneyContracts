@@ -1,0 +1,38 @@
+{
+  "network": "devnet",
+  "timestamp": "2026-12-01T21:33:36.939Z",
+  "tokens": {
+    "usdc": "Dm2fREepXZf1rdv5f6NM3kSs5Wrfq2yhM23hYDzRBCNW",
+    "okuM": "HYKghVT3xEyja5nSmXDfNAqfRHWNFcfvTfrYwtQ8awN4"
+  },
+  "programs": {
+    "litePsm": "7YGH67nRRh55VDs7ES7WU8AYfjj6C8pVmcviPWnXUhxC"
+  },
+  "pdas": {
+    "psmConfig": "DRqFX1ip8dgn3RQNGyi2chCEJFf9tVddLdL6CNSgHJuU",
+    "psmVaultUsdc": "9JrSaGcU9DStHP3GSDzwvRK9hibiCAojK2BAgAFt37KT"
+  },
+  "authorities": {
+    "coldMultisig": "5WSQGabWxFT8Ge2CohzsD9ks4GtEyn2FbMEn91zDQeej",
+    "warmMultisig": "2oYAfHzN1Ubi6kzHCcnoE2jzLNvHPPuUmWtg3o5jwiCz",
+    "orchestrator": "2oYAfHzN1Ubi6kzHCcnoE2jzLNvHPPuUmWtg3o5jwiCz"
+  },
+  "upgrades": [
+    {
+      "program": "LitePsm",
+      "programId": "7YGH67nRRh55VDs7ES7WU8AYfjj6C8pVmcviPWnXUhxC",
+      "oldElfSize": 0,
+      "newElfSize": 594128,
+      "oldElfSha256": "<none>",
+      "newElfSha256": "78f33936933c5a682244d5f002f808461cf03842e0bfe75454c2c912dfcdc862",
+      "txSignature": "<initial-deploy>",
+      "timestamp": "2026-12-01T21:33:28.177Z",
+      "deployer": "5WSQGabWxFT8Ge2CohzsD9ks4GtEyn2FbMEn91zDQeej",
+      "mode": "deploy",
+      "genesisHash": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+      "gitCommit": "bb06dc2537c3b7a1c2efa5664d171968138a790a",
+      "idlSnapshotFile": "dev-devnet-lite_psm-8d916488186715a4.json",
+      "idlSha256": "8d916488186715a402164c5bd59d37df003c63a7e761cc3721847ba64c6c39b5"
+    }
+  ]
+}

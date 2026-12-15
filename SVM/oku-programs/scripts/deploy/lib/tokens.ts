@@ -16,7 +16,8 @@ import { AnchorProvider } from '@anchor-lang/core';
 import { logger } from '../../utils/logger';
 import { createSPLTokenMint } from '../../utils/tokenHelpers';
 import { USDC_DECIMALS } from '../../config/constants';
-import { loadDeployment } from '../../utils/addressBook';
+import { loadDeployment, loadInstanceDeploymentRaw } from '../../utils/addressBook';
+import { DEFAULT_INSTANCE, isDefaultInstance } from '../../config/instance';
 import { NetworkName, NETWORK_CONFIGS } from '../../config/networks';
 
 export interface DeployedTokens {
@@ -90,6 +91,21 @@ export async function deployTokens(
     logger.nextStep('Reusing existing USDC mint (idempotent)');
     logger.info(`USDC mint: ${existingUsdc}`);
     return { usdcMint: new PublicKey(existingUsdc) };
+  }
+
+  // A non-default instance shares the default instance's mock USDC on the same
+  // cluster (one faucet / mint authority for every backend environment).
+  if (!isDefaultInstance()) {
+    const shared = loadInstanceDeploymentRaw(network, DEFAULT_INSTANCE)?.tokens?.usdc;
+    if (shared) {
+      const info = await provider.connection.getAccountInfo(new PublicKey(shared));
+      if (info) {
+        logger.nextStep(`Sharing mock USDC mint of instance "${DEFAULT_INSTANCE}"`);
+        logger.info(`USDC mint: ${shared}`);
+        return { usdcMint: new PublicKey(shared) };
+      }
+      logger.warning(`Instance "${DEFAULT_INSTANCE}" mock USDC ${shared} not found on this cluster; creating a new one`);
+    }
   }
 
   logger.nextStep('Deploying Mock USDC');

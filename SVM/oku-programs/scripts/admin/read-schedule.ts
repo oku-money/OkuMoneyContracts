@@ -23,6 +23,7 @@ import { PublicKey } from '@solana/web3.js';
 import { LitePsm } from '../../target/types/lite_psm';
 import { createProvider, detectNetwork } from '../utils/network';
 import { loadDeployment } from '../utils/addressBook';
+import { litePsmProgram } from '../utils/program';
 import { logger } from '../utils/logger';
 import { derivePsmConfigPDA } from '../utils/pdaHelpers';
 import {
@@ -55,7 +56,7 @@ async function main() {
   if (!deployment?.programs?.litePsm) throw new Error(`No deployment for ${network}.`);
 
   const litePsmId = new PublicKey(deployment.programs.litePsm);
-  const program = anchor.workspace.LitePsm as Program<LitePsm>;
+  const program = litePsmProgram(deployment, provider);
   const [psmConfig] = derivePsmConfigPDA(litePsmId);
 
   const cfg: any = await program.account.psmConfig.fetch(psmConfig);

@@ -33,6 +33,7 @@ import { TOKEN_2022_PROGRAM_ID, getMint, getScaledUiAmountConfig } from '@solana
 import { LitePsm } from '../../target/types/lite_psm';
 import { createProviderWithClusterCheck, detectNetwork } from '../utils/network';
 import { loadDeploymentStrict } from '../utils/addressBook';
+import { litePsmProgram } from '../utils/program';
 import { logger } from '../utils/logger';
 import { derivePsmConfigPDA } from '../utils/pdaHelpers';
 import { isDryRun, summaryBlock } from './_lib/confirm';
@@ -123,7 +124,7 @@ async function main() {
 
   const litePsmId = new PublicKey(deployment.programs.litePsm);
   const okuMMint = new PublicKey(deployment.tokens.okuM);
-  const program = anchor.workspace.LitePsm as Program<LitePsm>;
+  const program = litePsmProgram(deployment, provider);
   // One program id: the workspace IDL's address must be the deployed program
   // the PDA was derived from, or the tx would target a different program.
   if (!program.programId.equals(litePsmId)) {

@@ -13,6 +13,10 @@
  *                        runs we prefix `"fork:"` ("fork:base") so fork-only
  *                        deployments never pollute the live address book.
  *
+ *                        Non-default deployment instances (`OKU_INSTANCE`,
+ *                        see config/instance.ts) add an instance segment:
+ *                        "dev:base", "fork:dev:base".
+ *
  *   3. `isFork`        — whether hardhat is running against a local fork node
  *                        (`localhost` or `hardhat`) vs. a live RPC. Drives
  *                        impersonation, address-book namespacing, skipping
@@ -34,13 +38,19 @@ import {
   ChainConfig,
 } from "../config/chains";
 import { logger } from "./logger";
+import { deployInstance, instanceBookKey } from "../config/instance";
 import { installRpcCompatFixes } from "./rpcCompat";
 
 export interface NetworkContext {
   /** Target chain name as used in CHAIN_METADATA (e.g. "base", "sepolia"). */
   networkName: string;
-  /** Address book key — `fork:<chain>` on a fork, `<chain>` on live. */
+  /**
+   * Address book key — `[fork:][<instance>:]<chain>`; the instance segment is
+   * absent for the default instance (see config/instance.ts).
+   */
   bookKey: string;
+  /** Deployment instance (`OKU_INSTANCE`, default "staging"). */
+  instance: string;
   /** True when hardhat runtime network is `localhost` or `hardhat`. */
   isFork: boolean;
   /** Resolved live-chain config (chainId, name, usdc, rpcUrl). */
@@ -145,7 +155,9 @@ export async function resolveNetworkContext(
     });
   }
 
-  const bookKey = isFork ? `fork:${networkName}` : networkName;
+  const instance = deployInstance();
+  const liveKey = instanceBookKey(networkName, instance);
+  const bookKey = isFork ? `fork:${liveKey}` : liveKey;
 
-  return { networkName, bookKey, isFork, chainConfig };
+  return { networkName, bookKey, instance, isFork, chainConfig };
 }

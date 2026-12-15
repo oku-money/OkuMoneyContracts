@@ -15,6 +15,7 @@ import { createHash } from 'crypto';
 import * as path from 'path';
 import { PublicKey } from '@solana/web3.js';
 import { NetworkName } from '../config/networks';
+import { deployInstance, instanceDeploymentsSubdir, isDefaultInstance } from '../config/instance';
 
 /**
  * Per-upgrade audit record appended to `deployments/<network>.json::upgrades`
@@ -98,16 +99,42 @@ const DEPLOYMENTS_DIR = path.join(process.cwd(), 'deployments');
  * Ensure deployments directory exists
  */
 function ensureDeploymentsDir() {
-  if (!fs.existsSync(DEPLOYMENTS_DIR)) {
-    fs.mkdirSync(DEPLOYMENTS_DIR, { recursive: true });
+  const dir = path.join(DEPLOYMENTS_DIR, instanceDeploymentsSubdir());
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
 /**
- * Get deployment file path for network
+ * Deployment file path for network in the selected instance (`OKU_INSTANCE`,
+ * config/instance.ts): `deployments/<network>.json` for the default instance,
+ * `deployments/<instance>/<network>.json` otherwise.
  */
-function getDeploymentPath(network: NetworkName): string {
-  return path.join(DEPLOYMENTS_DIR, `${network}.json`);
+function getDeploymentPath(network: NetworkName, instance: string = deployInstance()): string {
+  return path.join(DEPLOYMENTS_DIR, instanceDeploymentsSubdir(instance), `${network}.json`);
+}
+
+/**
+ * Raw read of another instance's deployment file (no Anchor.toml check), e.g.
+ * the default instance's, to share its mock USDC mint. `null` if absent.
+ */
+export function loadInstanceDeploymentRaw(
+  network: NetworkName,
+  instance: string
+): DeploymentAddresses | null {
+  const p = getDeploymentPath(network, instance);
+  if (!fs.existsSync(p)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Repo-relative name of the deployment file, for messages. */
+export function deploymentFileLabel(network: NetworkName): string {
+  const sub = instanceDeploymentsSubdir();
+  return `deployments/${sub ? sub + '/' : ''}${network}.json`;
 }
 
 /**
@@ -160,6 +187,9 @@ export function diffDeploymentProgramIds(
   // deliberately NOT in Anchor.toml (the fork build syncs them in only for the
   // duration of the build). Nothing to compare against.
   if (network === 'devnet-fork' || network === 'mainnet-fork') return [];
+  // Anchor.toml describes only the default instance; another instance's
+  // program id lives in its own deployment file and keypair.
+  if (!isDefaultInstance()) return [];
   const anchorPrograms = readAnchorTomlPrograms(anchorSectionFor(network));
   if (Object.keys(anchorPrograms).length === 0) return [];
   const map: Array<[string, keyof DeploymentAddresses['programs']]> = [
@@ -200,17 +230,17 @@ export function loadDeployment(network: NetworkName): DeploymentAddresses | null
   if (diffs.length > 0) {
     const lines = diffs.map(
       (d) =>
-        `  ${d.key}: deployments/${network}.json=${d.fromFile} ` +
+        `  ${d.key}: ${deploymentFileLabel(network)}=${d.fromFile} ` +
         `but Anchor.toml=${d.fromAnchorToml}`
     );
     // eslint-disable-next-line no-console
     console.warn(
       [
         '',
-        `[addressBook] WARNING: deployments/${network}.json program IDs do `,
+        `[addressBook] WARNING: ${deploymentFileLabel(network)} program IDs do `,
         `[addressBook] NOT match Anchor.toml [programs.${anchorSectionFor(network)}]:`,
         ...lines,
-        `[addressBook] This usually means deployments/${network}.json is `,
+        `[addressBook] This usually means ${deploymentFileLabel(network)} is `,
         `[addressBook] stale from a previous deploy run. Either:`,
         `[addressBook]   1. Run \`npm run deploy:init\` to overwrite with current IDs, or`,
         `[addressBook]   2. \`solana program close <OLD_ID> --recipient <YOU> --url ${network}\``,
@@ -232,32 +262,23 @@ export function loadDeploymentStrict(
   const data = loadDeployment(network);
   if (!data) {
     throw new Error(
-      `No deployments/${network}.json found. Run \`npm run deploy:init\` first.`
+      `No ${deploymentFileLabel(network)} found (instance "${deployInstance()}"). Run \`npm run deploy:init\` first.`
     );
   }
-  // Admin scripts build transactions with `anchor.workspace.LitePsm`, whose
-  // program id is target/idl's `address`, but derive PDAs from this file. The
-  // two must be one program or a script would sign for the wrong one.
-  if (network !== 'devnet-fork' && network !== 'mainnet-fork') {
-    const idlPath = path.join(process.cwd(), 'target', 'idl', 'lite_psm.json');
-    const idlAddress = fs.existsSync(idlPath) ? JSON.parse(fs.readFileSync(idlPath, 'utf-8')).address : undefined;
-    if (idlAddress && data.programs?.litePsm && idlAddress !== data.programs.litePsm) {
-      throw new Error(
-        `target/idl/lite_psm.json address ${idlAddress} != deployments/${network}.json ` +
-          `programs.litePsm ${data.programs.litePsm}. Rebuild (anchor build) for this cluster's program.`
-      );
-    }
-  }
+  // Scripts that send transactions build their `Program` from THIS file's
+  // program id (`utils/program.ts::litePsmProgram`), never from target/idl's
+  // `address`, so the two cannot name different programs (audit O-01) and one
+  // build serves every instance.
   const diffs = diffDeploymentProgramIds(network, data);
   if (diffs.length > 0) {
     const lines = diffs.map(
       (d) =>
-        `  ${d.key}: deployments/${network}.json=${d.fromFile} ` +
+        `  ${d.key}: ${deploymentFileLabel(network)}=${d.fromFile} ` +
         `but Anchor.toml=${d.fromAnchorToml}`
     );
     throw new Error(
       [
-        `deployments/${network}.json is stale relative to Anchor.toml ` +
+        `${deploymentFileLabel(network)} is stale relative to Anchor.toml ` +
           `[programs.${anchorSectionFor(network)}]:`,
         ...lines,
         `Refusing to run — see README § Deployment for rent-recovery steps.`,
@@ -421,7 +442,8 @@ const IDL_SNAPSHOT_DIR = path.join(DEPLOYMENTS_DIR, 'idl');
  */
 export function saveIdlSnapshot(network: NetworkName, programKey: string, idlJson: string): { file: string; sha256: string } {
   const sha256 = createHash('sha256').update(idlJson).digest('hex');
-  const file = `${network}-${programKey}-${sha256.slice(0, 16)}.json`;
+  const sub = instanceDeploymentsSubdir();
+  const file = `${sub ? sub + '-' : ''}${network}-${programKey}-${sha256.slice(0, 16)}.json`;
   fs.mkdirSync(IDL_SNAPSHOT_DIR, { recursive: true });
   const p = path.join(IDL_SNAPSHOT_DIR, file);
   if (!fs.existsSync(p)) writeAtomic(p, idlJson);

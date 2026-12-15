@@ -43,6 +43,7 @@ import * as fs from "fs";
 import { ethers } from "ethers";
 import { MAINNET_NETWORKS } from "../utils/mainnetGuard";
 import { isDryRun } from "../utils/cli";
+import { deployInstance, isDefaultInstance } from "../config/instance";
 
 // Load .env from EVM root
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
@@ -193,9 +194,10 @@ function resolveRpcUrl(chainName: string, registryRpcUrl: string): string {
 
 async function makeChainCtx(chainName: string): Promise<ChainCtx> {
   const registry = loadRegistry();
-  const entry = registry.evm?.[chainName];
+  const instance = deployInstance();
+  const entry = (registry.instances?.[instance]?.evm ?? (isDefaultInstance(instance) ? registry.evm : undefined))?.[chainName];
   if (!entry) {
-    throw new Error(`No EVM registry entry for "${chainName}"`);
+    throw new Error(`No EVM registry entry for "${chainName}" in instance "${instance}"`);
   }
   const { chainId, contracts } = entry;
   const rpcUrl = resolveRpcUrl(chainName, entry.rpcUrl);

@@ -13,9 +13,11 @@
  */
 
 import { execSync } from 'child_process';
-import { readFileSync, existsSync, writeFileSync, unlinkSync, copyFileSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, unlinkSync, copyFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
+import { Keypair } from '@solana/web3.js';
 import { logger } from '../../utils/logger';
+import { deployInstance, instanceKeypairDir } from '../../config/instance';
 
 const PROGRAMS = ['lite_psm'];
 
@@ -67,26 +69,67 @@ function anchorBuild(): void {
 }
 
 /**
- * Live build: `anchor build` against the live ids. Fork build: swap in the
- * fork keypairs, sync, build, run `fn` (the fork deploy), then restore — on
- * success AND on any failure.
+ * Directory holding the program keypair(s) a deploy uses: `target/deploy-fork`
+ * for a fork, else the selected instance's (`target/deploy` for the default
+ * instance, `target/deploy-<instance>` otherwise; config/instance.ts).
+ */
+export function programKeypairDir(isFork: boolean): string {
+  return isFork ? join(process.cwd(), 'target/deploy-fork') : instanceKeypairDir(process.cwd());
+}
+
+/**
+ * Create a non-default instance's program keypair on first use. Only a fresh
+ * instance reaches this (an existing one has its keypair, and after the first
+ * deploy the id is in its deployment file, which is what upgrades use).
+ */
+function ensureInstanceKeypair(dir: string, prog: string): void {
+  const p = join(dir, `${prog}-keypair.json`);
+  if (existsSync(p)) return;
+  mkdirSync(dir, { recursive: true });
+  const kp = Keypair.generate();
+  writeFileSync(p, JSON.stringify(Array.from(kp.secretKey)), { mode: 0o600 });
+  logger.warning(
+    `Generated program keypair for instance "${deployInstance()}": ${p} -> ${kp.publicKey.toBase58()}. ` +
+      `Back it up until the program is deployed (it is gitignored under target/).`
+  );
+}
+
+/**
+ * Build the programs under the ids this deploy targets, run `fn` (the deploy),
+ * and leave the workspace's ids as they were.
+ *
+ *   - default instance, live: plain `anchor build` against the live ids.
+ *   - fork, or a non-default instance: swap that keypair dir's keypairs into
+ *     target/deploy, `anchor keys sync`, build, run `fn`, then restore — on
+ *     success AND on any failure.
+ *
+ * The restore puts back keypairs, declare_id! and Anchor.toml, but NOT
+ * target/deploy/*.so or target/idl: they stay built for the swapped-in ids
+ * until the next `anchor build`. Admin scripts are unaffected (they bind the
+ * program id from the deployment file, utils/program.ts); the upgrade script's
+ * identity check refuses such a build for any other program.
  */
 export async function withProgramsBuilt<T>(isFork: boolean, fn: () => Promise<T>): Promise<T> {
   logger.nextStep('Building Programs');
-  if (!isFork) {
+  const srcDir = programKeypairDir(isFork);
+  const liveDir = join(process.cwd(), 'target/deploy');
+  if (!isFork && srcDir === liveDir) {
     anchorBuild();
     return fn();
+  }
+  if (!isFork) {
+    for (const prog of PROGRAMS) ensureInstanceKeypair(srcDir, prog);
   }
 
   const backup = backupLiveKeypairs();
   try {
-    logger.info('Preparing fork build...');
+    logger.info(`Preparing ${isFork ? 'fork' : `instance "${deployInstance()}"`} build (keypairs from ${srcDir})...`);
     for (const prog of PROGRAMS) {
-      const forkPath = join(process.cwd(), 'target/deploy-fork', `${prog}-keypair.json`);
-      if (!existsSync(forkPath)) {
-        throw new Error(`Fork keypair not found: ${forkPath}. Run: solana-keygen new -o ${forkPath}`);
+      const srcPath = join(srcDir, `${prog}-keypair.json`);
+      if (!existsSync(srcPath)) {
+        throw new Error(`Program keypair not found: ${srcPath}. Run: solana-keygen new -o ${srcPath}`);
       }
-      copyFileSync(forkPath, livePath(prog));
+      copyFileSync(srcPath, livePath(prog));
     }
     logger.info('Syncing program IDs...');
     execSync('anchor keys sync', { stdio: 'pipe' });
@@ -94,5 +137,9 @@ export async function withProgramsBuilt<T>(isFork: boolean, fn: () => Promise<T>
     return await fn();
   } finally {
     restoreOriginalKeypairs(backup);
+    logger.warning(
+      'target/deploy/*.so and target/idl are still built for the swapped-in program id; ' +
+        'run `anchor build` before upgrading the default instance.'
+    );
   }
 }

@@ -56,7 +56,8 @@ import { logger } from "../utils/logger";
 import { DEV_WALLET_ADDRESS, MASTER_OPERATOR_EOA } from "../config/chains";
 import { isMainnetNetwork, isInternalTestingMainnet, isInternalTestingMainnetConfirmed } from "../utils/mainnetGuard";
 import { runConfigureMinterAllowance } from "./configureMinterAllowance";
-import { recordRoleGrant, roleGrantsPath } from "../utils/roleRegistry";
+import { recordRoleGrant, roleGrantsPath, buildAddressLabels, labelFor } from "../utils/roleRegistry";
+import { instanceBookKey } from "../config/instance";
 import { isDryRun } from "../utils/cli";
 
 // ============================================================================
@@ -344,7 +345,7 @@ async function grantRolesOnContract(
           role: roleName,
           roleHash,
           grantee: MASTER_EOA,
-          granteeLabel: "MASTER_EOA (testnet operator)",
+          granteeLabel: labelFor(MASTER_EOA, buildAddressLabels(bookKey)),
           action: "grant",
           granter: signerAddress,
           txHash,
@@ -443,26 +444,34 @@ function printSummary(results: GrantResult[], skippedContracts: string[]) {
 
 async function main() {
   const ctx: NetworkContext = await resolveNetworkContext();
-  const { networkName, bookKey, isFork } = ctx;
+  const { networkName, bookKey, isFork, instance } = ctx;
   assertNotMainnet(networkName);
+  if (!ethers.isAddress(MASTER_EOA)) {
+    throw new Error(
+      `No operator address for instance "${instance}": set MASTER_EOA=0x… ` +
+        `or add the instance to INSTANCE_MASTER_EOAS in config/chains.ts`
+    );
+  }
 
-  // On a fork run, read `fork:<chain>` first but fall through to the live
-  // `<chain>` entries: forking a live chain without re-deploying onto the fork
-  // leaves the fork-namespaced entries empty or stale. Each contract is
-  // checked for actual bytecode at the candidate address before it is used.
-  const candidateKeys: string[] = isFork ? [bookKey, networkName] : [bookKey];
+  // On a fork run, read `fork:<key>` first but fall through to the live
+  // `<key>` entries (same instance): forking a live chain without re-deploying
+  // onto the fork leaves the fork-namespaced entries empty or stale. Each
+  // contract is checked for actual bytecode at the candidate address before it
+  // is used.
+  const liveKey = instanceBookKey(networkName, instance);
+  const candidateKeys: string[] = isFork ? [bookKey, liveKey] : [bookKey];
 
   logger.header(
     `Grant Operational Roles → ${MASTER_EOA} (${networkName}${isFork ? " fork" : ""}${DRY_RUN ? " — DRY_RUN" : ""})`
   );
-  logger.info(`Address book key: ${bookKey}`);
+  logger.info(`Address book key: ${bookKey} (instance "${instance}")`);
   if (DRY_RUN) {
     logger.warning(
       `DRY_RUN=1 set — no transactions will be broadcast. Re-run without DRY_RUN to execute.`
     );
   }
   if (isFork) {
-    logger.info(`Fallback key:     ${networkName} (used if fork entries missing)`);
+    logger.info(`Fallback key:     ${liveKey} (used if fork entries missing)`);
   }
   logger.info(`Master EOA:       ${MASTER_EOA}`);
   logger.info(`Admin EOA:        ${ADMIN_EOA}`);

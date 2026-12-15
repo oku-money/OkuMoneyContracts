@@ -15,6 +15,7 @@
 import { getAddress } from "ethers";
 import { networkById } from "@gfxlabs/oku-chains";
 import { rpcUrl } from "./rpc";
+import { deployInstance } from "./instance";
 
 /**
  * Native USDC for a mainnet chain, read from `@gfxlabs/oku-chains` (chain-config).
@@ -435,8 +436,35 @@ export const DEV_WALLET_ADDRESS =
   process.env.DEV_WALLET_ADDRESS ?? "0x3CB68a6762041aA05E762814A8791CA9d98E79A0";
 
 /**
+ * Per-deployment-instance default for {@link MASTER_OPERATOR_EOA}: the treasury
+ * (operator) address each backend environment operates its instance with.
+ * See `config/instance.ts`.
+ */
+export const INSTANCE_MASTER_EOAS: Readonly<Record<string, { address: string; label: string }>> = {
+  staging: {
+    address: "0x971A3e2b0031dE23715Fa1ce53843B5B045dae00",
+    label: "MASTER_EOA (testnet operator)",
+  },
+  dev: {
+    address: "0xa0bFC347C469A8CfD2b767466539488fE4273c19",
+    label: "MASTER_EOA (dev operator: local-treasury-evm reserve vault)",
+  },
+};
+
+/**
+ * Other known role holders, so the role ledger (utils/roleRegistry.ts) labels
+ * them instead of reporting UNKNOWN.
+ */
+export const KNOWN_EOA_LABELS: Readonly<Record<string, string>> = {
+  "0x8f8aa58Cf0b9DEA09F49EeB4fB6C6eB38B273283": "dev OKUM_RATE_MANAGER",
+  "0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0": "dev OKUM_ALLOWANCE_MANAGER",
+};
+
+/**
  * EOA that `operator/grantRoles.ts` hands the bounded operational role set to
- * on testnets. Overridable via the `MASTER_EOA` env var.
+ * on testnets. Overridable via the `MASTER_EOA` env var; otherwise the selected
+ * instance's entry in {@link INSTANCE_MASTER_EOAS} ("" for an instance with no
+ * entry, which `grantRoles.ts` refuses).
  *
  * Declared HERE rather than inside `grantRoles.ts` because it is the single
  * most security-relevant address in the deployment, and `utils/roleRegistry.ts`
@@ -446,8 +474,8 @@ export const DEV_WALLET_ADDRESS =
  * This is NOT the deployer: it is controlled by the backend engineer operating
  * this deployment, NOT held by this repo/deployer.
  */
-export const MASTER_OPERATOR_EOA =
-  process.env.MASTER_EOA ?? "0x971A3e2b0031dE23715Fa1ce53843B5B045dae00";
+export const MASTER_OPERATOR_EOA: string =
+  process.env.MASTER_EOA ?? INSTANCE_MASTER_EOAS[deployInstance()]?.address ?? "";
 
 // Re-export for backwards compatibility
 export const FORK_IMPERSONATE_ADDRESS = DEV_WALLET_ADDRESS;

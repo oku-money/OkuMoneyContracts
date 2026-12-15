@@ -12,6 +12,18 @@
     {
       "address": "0x479565c86452Df65Edb93f2F8a73A8aD42046b42",
       "kind": "uups"
+    },
+    {
+      "address": "0x0bAF9237a2A66D80587D41e3dBe0d35E32378430",
+      "kind": "uups"
+    },
+    {
+      "address": "0xE35b21AA960B65ce1E25eE483a1fF939f1eeB4c2",
+      "kind": "uups"
+    },
+    {
+      "address": "0xA68A066107596f8cF0582859944C7322163aa76c",
+      "kind": "uups"
     }
   ],
   "impls": {
@@ -504,7 +516,10 @@
             }
           ]
         }
-      }
+      },
+      "allAddresses": [
+        "0xdE767a393d6c4069b98113e2aC4b7Aa2ABeCF40E"
+      ]
     },
     "dd07b09568f1012cf1501b987df23683dcd98f9c30bda8894a5c98f8cefad3a9": {
       "address": "0xd3024f33c5551eDAAE0aAA9696446c5bD15dEc86",
@@ -885,7 +900,10 @@
             }
           ]
         }
-      }
+      },
+      "allAddresses": [
+        "0xd3024f33c5551eDAAE0aAA9696446c5bD15dEc86"
+      ]
     },
     "6c761b2e8c595032a2e8ff4f5913742c13548b7ab20644f63ab41c914ef8b6b6": {
       "address": "0x487903dc2B1677119BE690E1516Ddc09778dDd34",
@@ -1098,7 +1116,10 @@
             }
           ]
         }
-      }
+      },
+      "allAddresses": [
+        "0x487903dc2B1677119BE690E1516Ddc09778dDd34"
+      ]
     }
   }
 }

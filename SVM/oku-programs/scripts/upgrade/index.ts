@@ -48,6 +48,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
+import { deployInstance, isDefaultInstance } from '../config/instance';
 import { execSync } from 'child_process';
 import { createHash } from 'crypto';
 import { PublicKey } from '@solana/web3.js';
@@ -536,6 +537,18 @@ async function verifyProposal(
 
 async function main() {
   const network = detectNetwork();
+  // A non-default instance's ELF must be built under its own program id
+  // (deploy/lib/build.ts swaps its keypair in for the build), and this script
+  // upgrades from whatever target/ holds, checking it against declare_id!,
+  // Anchor.toml and target/deploy — all of which describe the default
+  // instance. Until that is wired through, refuse rather than fail the
+  // identity check halfway.
+  if (!isDefaultInstance()) {
+    throw new Error(
+      `OKU_INSTANCE=${deployInstance()}: upgrading a non-default instance is not supported yet. ` +
+        `Redeploy it clean-slate (README § Deployment instances), or upgrade the default instance.`
+    );
+  }
   const fork = isForkNetwork(network);
   const bookNetwork = fork ? getParentNetwork(network) : network;
   const record = !fork;

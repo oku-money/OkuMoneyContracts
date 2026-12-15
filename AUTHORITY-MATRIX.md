@@ -189,7 +189,27 @@ Current testnet holders (redeploy of 2026-10-22):
   `grantRoles.ts` operational roles on `0x971A3e2b0031dE23715Fa1ce53843B5B045dae00`.
 - **SVM devnet** (`lite_psm` `9PrySZ1PGMANowvAsdigSEBv6JBusfsv7mzwvniWj4nn`, config
   `9zmsz3DiyvBeZXeCPgVEp6uABXmvbLKs2f5DTTF3ZqcQ`): `role_admin` and upgrade authority
-  `5WSQGabWxFT8Ge2CohzsD9ks4GtEyn2FbMEn91zDQeej`; `rate_manager`, `direct_minter`,
-  `direct_burner`, `buffer_depositor` on the Fordefi Solana vault
-  `5Miw5ZQ4vT8MBSFcp8vtwearNpZiXZVa43WrRZDpXbzT` (`rate_manager` set by a one-off
-  `set_authority`); the other granular roles on operator `2oYAfHzN1Ubi6kzHCcnoE2jzLNvHPPuUmWtg3o5jwiCz`.
+  `5WSQGabWxFT8Ge2CohzsD9ks4GtEyn2FbMEn91zDQeej`; `direct_minter`, `direct_burner`,
+  `buffer_depositor` on the Fordefi Solana vault `5Miw5ZQ4vT8MBSFcp8vtwearNpZiXZVa43WrRZDpXbzT`;
+  `rate_manager` on `DyTvpa8xv3AwvziTrb6fhXWQ37evLAR4Xi5ZFF2kEgRm` (one-off `set_authority`,
+  2026-11-23); the other granular roles on operator `2oYAfHzN1Ubi6kzHCcnoE2jzLNvHPPuUmWtg3o5jwiCz`.
+
+The holders above are the **staging** deployment instance (the default; `OKU_INSTANCE`
+unset). A second, independent **dev** instance (`OKU_INSTANCE=dev`, deployed 2026-12-01;
+addresses under `instances.dev` in `testnet-addresses.json`) has:
+
+- **EVM** (the 5 testnets plus internal-test `arbitrum`/`bsc`; OkuMoney
+  `0x0bAF9237a2A66D80587D41e3dBe0d35E32378430`, OkuDollar
+  `0xE35b21AA960B65ce1E25eE483a1fF939f1eeB4c2`; LitePSM
+  `0x7f0fCAFa4860BCCEDceA484F8f913f213C22D4F2` on testnets, `0xA68A0661…a76c` on arbitrum,
+  `0x4ca0803A…701e` on bsc): admin/upgraders on the same deployer `0x3CB6…79A0`; the 18
+  `grantRoles.ts` roles plus a 1M OkuM minter allowance on local-treasury-evm
+  `0xa0bFC347C469A8CfD2b767466539488fE4273c19`; additionally `OKUM_RATE_MANAGER` on
+  `0x8f8aa58Cf0b9DEA09F49EeB4fB6C6eB38B273283` and `OKUM_ALLOWANCE_MANAGER` on
+  `0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0`. Testnets share staging's MockUSDC.
+- **SVM devnet** (`lite_psm` `7YGH67nRRh55VDs7ES7WU8AYfjj6C8pVmcviPWnXUhxC`, config
+  `DRqFX1ip8dgn3RQNGyi2chCEJFf9tVddLdL6CNSgHJuU`, shares staging's mock USDC):
+  `role_admin`/upgrade authority `5WSQ…eej`; `direct_minter`, `direct_burner`,
+  `buffer_depositor` on local-treasury-sol `yCZWys1d4tBn8MmZPwG1MmCRt9R6MNb7o9g4Hd1WGRH`;
+  `rate_manager` on `FYcVRM1FZH6gUr4RyCQH2QUDVmNcKojTDS6syhe16Nu6`; the other granular roles
+  on operator `2oYA…iCz`.

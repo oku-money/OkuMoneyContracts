@@ -76,6 +76,7 @@ import {
 } from "../utils/addressBook";
 import { DEV_WALLET_ADDRESS } from "../config/chains";
 import { resolveNetworkContext } from "../utils/networkContext";
+import { instanceBookKey } from "../config/instance";
 import { ROLES, getRoleName } from "../config/roles";
 import { logger } from "../utils/logger";
 import { isMainnetNetwork } from "../utils/mainnetGuard";
@@ -552,7 +553,9 @@ export async function runUpgrade(opts: RunUpgradeOptions = {}): Promise<UpgradeR
   const { networkName, isFork, chainConfig } = ctx;
   const mode = opts.mode ?? parseMode();
   const dryRun = opts.dryRun ?? isDryRun();
-  const bookKey = opts.bookKey ?? networkName;
+  // Default: the live key of the selected instance (`OKU_INSTANCE`), also on a
+  // fork, where it rehearses against the forked live contracts.
+  const bookKey = opts.bookKey ?? instanceBookKey(networkName, ctx.instance);
   // A fork rehearsal against a live key must not touch tracked records.
   const record = !isFork || isForkKey(bookKey);
   const chainId = (await ethers.provider.getNetwork()).chainId;
@@ -713,7 +716,7 @@ function writeProposal(
   }
 ): { proposalPath: string; safeBatchPath: string } {
   // Fork runs never land in the tracked per-chain directories.
-  const sub = a.isFork && !isForkKey(a.bookKey) ? `fork-${a.bookKey}` : a.bookKey.replace(":", "-");
+  const sub = a.isFork && !isForkKey(a.bookKey) ? `fork-${a.bookKey}` : a.bookKey.replaceAll(":", "-");
   const outDir = path.join(dir, sub);
   fs.mkdirSync(outDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");

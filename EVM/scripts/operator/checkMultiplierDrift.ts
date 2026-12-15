@@ -76,6 +76,7 @@ import {
   EPOCH_LENGTH_SECONDS as DEFAULT_EPOCH_LENGTH_SECONDS,
   EPOCH_GRID_TOLERANCE_SECONDS as DEFAULT_EPOCH_GRID_TOLERANCE_SECONDS,
 } from "../config/epoch";
+import { instanceBookKey } from "../config/instance";
 
 const TOLERANCE_BPS = BigInt(process.env.TOLERANCE_BPS ?? "1");
 // Must be well under one epoch, or `rateEnd - now` is ALWAYS inside the warn
@@ -134,7 +135,7 @@ type Reading = {
 async function readChain(name: string): Promise<Reading> {
   const rpcUrl = CHAIN_METADATA[name]?.rpcUrl;
   if (!rpcUrl) throw new Error("no rpcUrl configured");
-  const addr = loadAddress(name, "OkuMoney");
+  const addr = loadAddress(instanceBookKey(name), "OkuMoney");
   if (!addr) throw new Error("no OkuMoney address in the address book");
   const provider = new ethers.JsonRpcProvider(rpcUrl);
   const c = new ethers.Contract(addr, ABI, provider);

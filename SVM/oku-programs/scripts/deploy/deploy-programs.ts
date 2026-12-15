@@ -22,7 +22,8 @@ import { detectNetwork, createProvider,
 import { confirmIfMainnet } from '../admin/_lib/confirm';
 import { logger } from '../utils/logger';
 import * as path from 'path';
-import { saveDeployment } from '../utils/addressBook';
+import { saveDeployment, deploymentFileLabel } from '../utils/addressBook';
+import { deployInstance, isDefaultInstance } from '../config/instance';
 import { recordDeployBaseline } from '../upgrade/lib/baseline';
 import { NETWORK_CONFIGS, getActiveRpcInfo } from '../config/networks';
 import { withProgramsBuilt, deployPrograms, verifyPrograms } from './lib';
@@ -41,6 +42,7 @@ async function main() {
   const isFork = isForkNetwork(network);
 
   logger.info(`Network: ${network}`);
+  logger.info(`Instance: ${deployInstance()}`);
   logger.info(`Cluster: ${networkConfig.cluster}`);
   logger.info(`Mode: ${isFork ? 'Fork' : 'Live'}`);
   
@@ -66,6 +68,7 @@ async function main() {
       `network   ${network}`,
       `deployer  ${deployerPubkey.toBase58()}`,
       `balance   ${formatSol(balance)} SOL`,
+      `instance  ${deployInstance()}`,
       `action    deploy lite_psm program (irreversible)`,
     ].join('\n'),
     provider.connection
@@ -128,7 +131,7 @@ async function main() {
   logger.header('Programs Deployed Successfully');
   logger.success(`Total time: ${duration}s`);
   logger.log('');
-  logger.info('Program IDs saved to: deployments/' + network + '.json');
+  logger.info('Program IDs saved to: ' + deploymentFileLabel(network));
   logger.info('');
 
   // Anchor.toml hygiene: post-deploy, the operator should update the
@@ -136,7 +139,7 @@ async function main() {
   // keep [programs.devnet] and [programs.localnet] as SEPARATE sections
   // (even when they currently coincide) — this preserves the option to
   // rotate one cluster's keypairs without forcing the other to follow.
-  if (network === 'devnet' || network === 'mainnet-beta') {
+  if ((network === 'devnet' || network === 'mainnet-beta') && isDefaultInstance()) {
     const tomlSection =
       network === 'mainnet-beta' ? 'mainnet' : network;
     logger.warning('Update Anchor.toml manually:');
@@ -152,7 +155,7 @@ async function main() {
   }
 
   logger.info('Next step: Run initialization');
-  logger.info(`  npm run deploy:init`);
+  logger.info(`  ${isDefaultInstance() ? '' : `OKU_INSTANCE=${deployInstance()} `}npm run deploy:init`);
 }
 
 main()

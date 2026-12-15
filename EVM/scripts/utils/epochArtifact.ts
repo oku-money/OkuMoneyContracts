@@ -16,6 +16,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { instanceScopedPath } from "../config/instance";
 
 export type EpochPhase = "stage-settlement" | "roll-epoch";
 
@@ -230,7 +231,7 @@ export function writeJsonAtomic(p: string, value: unknown): void {
   fs.renameSync(tmp, p);
 }
 
-const ARTIFACT_DIR = path.join(__dirname, "../config/epochs");
+const ARTIFACT_DIR = instanceScopedPath(path.join(__dirname, "../config/epochs"), "dir");
 
 /** `(epochId, phase)` -> on-disk filename. The pairing is the fix for the
  *  epochId-only collision described in the module doc. */

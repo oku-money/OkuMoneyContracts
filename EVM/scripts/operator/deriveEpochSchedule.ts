@@ -80,6 +80,7 @@ import {
   artifactTtlSeconds,
   EpochPhase,
 } from "../utils/epochArtifact";
+import { instanceBookKey } from "../config/instance";
 
 // Re-exported for convenience; the I/O helpers live in `epochArtifact.ts`,
 // which is deliberately hardhat-free.
@@ -211,7 +212,7 @@ function buildBinding(
     }
     let addr: string | undefined;
     try {
-      addr = loadAddress(name === ctx.networkName ? ctx.bookKey : name, "OkuMoney");
+      addr = loadAddress(name === ctx.networkName ? ctx.bookKey : instanceBookKey(name, ctx.instance), "OkuMoney");
     } catch {
       addr = undefined;
     }

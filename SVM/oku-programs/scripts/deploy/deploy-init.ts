@@ -22,7 +22,8 @@ import { detectNetwork, createProvider,
   createProviderWithClusterCheck, getNetworkConfig } from '../utils/network';
 import { confirmIfMainnet } from '../admin/_lib/confirm';
 import { logger } from '../utils/logger';
-import { loadDeployment, loadDeploymentStrict, saveDeployment, DeploymentAddresses } from '../utils/addressBook';
+import { loadDeployment, loadDeploymentStrict, saveDeployment, DeploymentAddresses, deploymentFileLabel } from '../utils/addressBook';
+import { deployInstance } from '../config/instance';
 import { syncSvmRegistry } from '../utils/testnetRegistry';
 import { loadAuthorities } from '../config/authorities';
 import { derivePsmConfigPDA } from '../utils/pdaHelpers';
@@ -79,6 +80,7 @@ async function main() {
   const config = getDeploymentConfig(network);
 
   logger.info(`Network: ${network}`);
+  logger.info(`Instance: ${deployInstance()}`);
   logger.info(`Cluster: ${networkConfig.cluster}`);
   logger.log('');
 
@@ -117,6 +119,7 @@ async function main() {
     [
       `network   ${network}`,
       `deployer  ${deployerPubkey.toBase58()}`,
+      `instance  ${deployInstance()}`,
       `program   ${programIds.litePsm.toBase58()}`,
       `action    initialize psm_config + mints (irreversible)`,
     ].join('\n'),
@@ -177,7 +180,7 @@ async function main() {
   if (network !== 'localnet') {
     try {
       const finalDeployment = loadDeployment(network)!;
-      syncSvmRegistry(finalDeployment);
+      syncSvmRegistry(deployInstance(), finalDeployment);
     } catch (err: any) {
       logger.warning(`Registry sync failed (non-fatal): ${err.message}`);
     }
@@ -213,7 +216,7 @@ async function main() {
   logger.header('Initialization Complete');
   logger.success(`Total time: ${duration}s`);
   logger.log('');
-  logger.info('Deployment saved to: deployments/' + network + '.json');
+  logger.info('Deployment saved to: ' + deploymentFileLabel(network));
 }
 
 main()

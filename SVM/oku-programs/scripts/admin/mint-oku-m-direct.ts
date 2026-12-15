@@ -23,6 +23,7 @@ import {
 import { LitePsm } from '../../target/types/lite_psm';
 import { createProvider, detectNetwork } from '../utils/network';
 import { loadDeploymentStrict } from '../utils/addressBook';
+import { litePsmProgram } from '../utils/program';
 import { logger } from '../utils/logger';
 import { derivePsmConfigPDA } from '../utils/pdaHelpers';
 import { resolveRoleSigner, describeRoleSigner } from '../utils/roleSigner';
@@ -54,7 +55,7 @@ async function main() {
   }
 
   const litePsmId = new PublicKey(deployment.programs.litePsm);
-  const program = anchor.workspace.LitePsm as Program<LitePsm>;
+  const program = litePsmProgram(deployment, provider);
   const [psmConfig] = derivePsmConfigPDA(litePsmId);
 
   const cfg = await program.account.psmConfig.fetch(psmConfig);

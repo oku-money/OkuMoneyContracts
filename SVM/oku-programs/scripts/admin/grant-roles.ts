@@ -44,6 +44,7 @@ import { LitePsm } from '../../target/types/lite_psm';
 import { createProvider, detectNetwork, loadKeypair } from '../utils/network';
 import { loadDevnetAuthority } from '../config/authorities';
 import { loadDeploymentStrict } from '../utils/addressBook';
+import { litePsmProgram } from '../utils/program';
 import { logger } from '../utils/logger';
 import { derivePsmConfigPDA } from '../utils/pdaHelpers';
 import { confirmIfMainnet, isDryRun, summaryBlock } from './_lib/confirm';
@@ -164,7 +165,7 @@ async function main() {
 
   const litePsmId = new PublicKey(deployment.programs.litePsm);
 
-  const psmProgram = anchor.workspace.LitePsm as Program<LitePsm>;
+  const psmProgram = litePsmProgram(deployment, provider);
 
   const [psmConfig] = derivePsmConfigPDA(litePsmId);
 

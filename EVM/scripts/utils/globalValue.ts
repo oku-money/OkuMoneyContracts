@@ -50,6 +50,7 @@ import {
   SVM_CHAIN_KEY,
 } from "../config/epochChains";
 import { isYesMainnet } from "./cli";
+import { instanceBookKey, instanceScopedPath } from "../config/instance";
 
 const ABI = ["function totalSupply() view returns (uint256)", "function okuMMultiplier() view returns (uint256)"];
 
@@ -86,7 +87,7 @@ function toUsdNumber(raw: bigint, decimals = 18): number {
 async function readChainValueUsd(name: string): Promise<number> {
   const rpcUrl = CHAIN_METADATA[name]?.rpcUrl;
   if (!rpcUrl) throw new Error("no rpcUrl configured");
-  const addr = loadAddress(name, "OkuMoney");
+  const addr = loadAddress(instanceBookKey(name), "OkuMoney");
   if (!addr) throw new Error("no OkuMoney address in the address book");
   const provider = new ethers.JsonRpcProvider(rpcUrl);
   const c = new ethers.Contract(addr, ABI, provider);
@@ -194,7 +195,7 @@ export function warnIfSvmExcluded(participating: string[], expected: string[]): 
   }
 }
 
-const DEFAULT_STORE_PATH = path.join(__dirname, "../config/globalValueSamples.json");
+const DEFAULT_STORE_PATH = instanceScopedPath(path.join(__dirname, "../config/globalValueSamples.json"), "file");
 
 /** Append a sample to the on-disk store (see module doc for the "reference implementation" caveat). */
 export function appendSample(sample: GlobalValueSample, storePath = DEFAULT_STORE_PATH): void {

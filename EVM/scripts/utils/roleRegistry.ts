@@ -29,7 +29,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { getAddress } from "ethers";
 import { loadNetworkAddresses } from "./addressBook";
-import { DEV_WALLET_ADDRESS, MASTER_OPERATOR_EOA } from "../config/chains";
+import { DEV_WALLET_ADDRESS, MASTER_OPERATOR_EOA, INSTANCE_MASTER_EOAS, KNOWN_EOA_LABELS } from "../config/chains";
 
 export type RoleAction = "grant" | "revoke";
 
@@ -161,8 +161,14 @@ export function buildAddressLabels(
   // reading the env directly made the deployer itself report as UNKNOWN on
   // every chain — the single most common holder in the whole audit.
   const envEoas: Array<[string | undefined, string]> = [
-    [DEV_WALLET_ADDRESS, "DEV_WALLET / deployer-admin"],
     [MASTER_OPERATOR_EOA, "MASTER_EOA (testnet operator)"],
+    // Every instance's operator (later entries win), so a ledger audit names
+    // each of them on any chain, whichever instance this run selected.
+    ...Object.values(INSTANCE_MASTER_EOAS).map(
+      (e): [string, string] => [e.address, e.label]
+    ),
+    ...Object.entries(KNOWN_EOA_LABELS),
+    [DEV_WALLET_ADDRESS, "DEV_WALLET / deployer-admin"],
     [process.env.MAINNET_COLD_MULTISIG, "MAINNET_COLD_MULTISIG"],
     [process.env.MAINNET_WARM_MULTISIG, "MAINNET_WARM_MULTISIG"],
     [process.env.MAINNET_ORCHESTRATOR, "MAINNET_ORCHESTRATOR"],

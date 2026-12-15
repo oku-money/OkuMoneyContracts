@@ -75,6 +75,7 @@ function makeArtifact(overrides: Partial<EpochScheduleArtifact> = {}): EpochSche
 const ctx: NetworkContext = {
   networkName: BOOK_KEY,
   bookKey: BOOK_KEY,
+  instance: "staging",
   isFork: false,
   chainConfig: {} as any,
 };
@@ -258,6 +259,7 @@ describe("scripts/operator/applyScheduleSingleChain", () => {
     const forkCtx: NetworkContext = {
       networkName: BOOK_KEY,
       bookKey: `fork:${BOOK_KEY}`,
+      instance: "staging",
       isFork: true,
       chainConfig: {} as any,
     };

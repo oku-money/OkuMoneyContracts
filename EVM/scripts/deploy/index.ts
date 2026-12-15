@@ -17,6 +17,10 @@
  *                           deploying MockUSDC is refused.
  *   RESET_FORK=true       - Reset hardhat fork to clean state before deploying
  *   VERIFY=true           - Verify contracts on Etherscan after deployment
+ *   OKU_INSTANCE=<name>   - Deploy a separate instance (e.g. "dev") alongside the
+ *                           default "staging" one: instance-scoped proxy salts and
+ *                           address-book keys (`dev:sepolia`); implementations and
+ *                           MockUSDC are shared. See scripts/config/instance.ts.
  */
 
 import { ethers, network, upgrades, run } from "hardhat";
@@ -40,6 +44,7 @@ import {
   CREATE2_FACTORY,
   saltFor,
 } from "../config/deploymentVersion";
+import { deployInstance, instanceBookKey, isDefaultInstance, DEFAULT_INSTANCE } from "../config/instance";
 import {
   create2FactoryAvailable,
   deployContractDeterministic,
@@ -261,7 +266,9 @@ async function deployUUPSProxy(
         implAddress,
         initCalldata
       );
-      const proxySalt = saltFor(`${contractName}.proxy`);
+      // Proxies are the only instance-scoped salts: a second instance on the
+      // same chain shares the (stateless) impl but needs its own proxy.
+      const proxySalt = saltFor(`${contractName}.proxy`, deployInstance());
       const predictedProxy = computeCreate2Address(proxySalt, proxyInitCode);
 
       // Already at the predicted address (prior partial run): skip, or the
@@ -429,7 +436,7 @@ async function verifyProxy(proxyAddress: string, contractName: string): Promise<
   }
 }
 
-async function verifyAllContracts(networkName: string): Promise<void> {
+async function verifyAllContracts(networkName: string, bookKey: string): Promise<void> {
   if (!VERIFIABLE_NETWORKS.includes(networkName)) {
     logger.info("Skipping verification (not a verifiable network)");
     return;
@@ -444,7 +451,7 @@ async function verifyAllContracts(networkName: string): Promise<void> {
   logger.info("  Waiting 30s for Etherscan to index contracts...");
   await new Promise(resolve => setTimeout(resolve, 30000));
 
-  const addresses = loadAddressBook()[networkName] || {};
+  const addresses = loadAddressBook()[bookKey] || {};
 
   // Proxies need implementation + proxy verification; MockUSDC is a plain contract.
   const proxyContracts = ["OkuMoney", "OkuDollar", "LitePSM"];
@@ -514,6 +521,30 @@ async function deployMockUSDC(bookKey: string, deployer: Signer): Promise<string
     logger.success(`  MockUSDC: ${address}`);
     return address;
   });
+}
+
+/**
+ * A non-default instance shares the default instance's MockUSDC: copy its
+ * address into this instance's (empty) book entry so `deployMockUSDC` reuses
+ * it instead of deploying a fresh, unfunded token. (The default instance's
+ * MockUSDC is usually from an older DEPLOYMENT_VERSION, so recomputing its
+ * CREATE2 address would not find it.) `tryAttach` still checks bytecode.
+ */
+async function seedSharedMockUsdc(ctx: NetworkContext): Promise<void> {
+  if (isDefaultInstance(ctx.instance) || hasAddress(ctx.bookKey, "MockUSDC")) return;
+  const defaultLive = instanceBookKey(ctx.networkName, DEFAULT_INSTANCE);
+  const sources = ctx.isFork ? [`fork:${defaultLive}`, defaultLive] : [defaultLive];
+  for (const src of sources) {
+    if (!hasAddress(src, "MockUSDC")) continue;
+    const addr = loadAddress(src, "MockUSDC");
+    // A stale fork entry (from an earlier fork session) has no code here.
+    const code = await ethers.provider.getCode(addr);
+    if (!code || code === "0x") continue;
+    saveAddress(ctx.bookKey, "MockUSDC", addr);
+    logger.info(`  Sharing MockUSDC ${addr} from instance "${DEFAULT_INSTANCE}" (book key "${src}")`);
+    return;
+  }
+  logger.warning(`  No live MockUSDC of instance "${DEFAULT_INSTANCE}" found; this instance gets its own`);
 }
 
 async function deployCoreContracts(
@@ -851,6 +882,7 @@ export async function runDeploy(
 
   logger.header(`OkuMoney Deployment to ${chainConfig.name}${isFork ? " (LOCAL FORK)" : ""}`);
   logger.info(`Network: ${networkName} (chainId: ${chainConfig.chainId})`);
+  logger.info(`Instance: ${ctx.instance}`);
   logger.info(`Address book key: ${bookKey}`);
 
   // Get deployer - caller override, else impersonation for localhost (fork),
@@ -938,6 +970,7 @@ export async function runDeploy(
       liveChainId: Number((await ethers.provider.getNetwork()).chainId),
       networkName,
     });
+    await seedSharedMockUsdc(ctx);
     usdcAddress = await deployMockUSDC(bookKey, deployer);
   }
 
@@ -970,7 +1003,7 @@ export async function runDeploy(
 
   // Step 6: Etherscan verification (live networks only — never on a fork)
   if (!isFork) {
-    await verifyAllContracts(networkName);
+    await verifyAllContracts(networkName, bookKey);
   }
 
   // Summary
@@ -989,7 +1022,7 @@ export async function runDeploy(
   if (!isFork) {
     try {
       const metadata = getChainMetadata(networkName);
-      syncEvmRegistry(networkName, {
+      syncEvmRegistry(ctx.instance, networkName, {
         chainId: metadata.chainId,
         // Keyless public URL: metadata.rpcUrl may embed an Ankr/Alchemy key and
         // testnet-addresses.json is committed.
@@ -1011,8 +1044,9 @@ export async function runDeploy(
 
   logger.info("Next steps:");
   logger.info("1. Check the updated testnet-addresses.json at the repo root");
-  logger.info("2. Deploy SVM: cd ../SVM/oku-programs && NETWORK=devnet npm run deploy:programs && npm run deploy:init");
-  logger.info("3. Test PSM flow: npx hardhat run scripts/test/test-onchain.ts --network " + networkName);
+  const instEnv = isDefaultInstance(ctx.instance) ? "" : `OKU_INSTANCE=${ctx.instance} `;
+  logger.info(`2. Deploy SVM: cd ../SVM/oku-programs && ${instEnv}npm run deploy:programs && ${instEnv}npm run deploy:init`);
+  logger.info(`3. Test PSM flow: ${instEnv}npx hardhat run scripts/test/test-onchain.ts --network ${networkName}`);
 
   return {
     ctx,

@@ -98,6 +98,7 @@ import * as os from 'os';
 import { NetworkName } from '../config/networks';
 import { logger } from '../utils/logger';
 import { loadDeployment } from '../utils/addressBook';
+import { deployInstance, isDefaultInstance } from '../config/instance';
 import {
   derivePsmConfigPDA,
 } from '../utils/pdaHelpers';
@@ -232,9 +233,10 @@ function resolveEvmRpcUrl(chainName: string, registryRpcUrl: string): string {
 
 async function makeEvmCtx(chainName: string): Promise<EvmCtx> {
   const registry = loadEvmRegistry();
-  const entry = registry.evm?.[chainName];
+  const instance = deployInstance();
+  const entry = (registry.instances?.[instance]?.evm ?? (isDefaultInstance(instance) ? registry.evm : undefined))?.[chainName];
   if (!entry) {
-    throw new Error(`No EVM registry entry for "${chainName}"`);
+    throw new Error(`No EVM registry entry for "${chainName}" in instance "${instance}"`);
   }
   const { chainId, rpcUrl: registryRpcUrl, contracts } = entry;
   if (!contracts.okuMoney || !contracts.litePSM) {

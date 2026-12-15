@@ -10,6 +10,7 @@ import { AnchorProvider } from '@anchor-lang/core';
 import { logger } from '../../utils/logger';
 import { DEPLOYMENT_CONFIG } from '../../config/networks';
 import { walletPath } from '../../utils/network';
+import { programKeypairDir } from './build';
 
 /**
  * Discriminator for the BPFLoaderUpgradeable `Program` variant. The
@@ -136,7 +137,9 @@ export async function deployPrograms(
 ): Promise<ProgramIds> {
   logger.nextStep('Deploying Programs');
 
-  const keypairDir = isFork ? 'target/deploy-fork' : 'target/deploy';
+  // Must match the dir withProgramsBuilt swapped in, so the deployed id is
+  // the one the ELF was built with.
+  const keypairDir = programKeypairDir(isFork);
   const cluster = provider.connection.rpcEndpoint;
 
   const programs = ['lite_psm'];
@@ -147,7 +150,7 @@ export async function deployPrograms(
   for (const program of programs) {
     let deployed = false;
     const programSoPath = join(process.cwd(), 'target/deploy', `${program}.so`);
-    const keypairPath = join(process.cwd(), keypairDir, `${program}-keypair.json`);
+    const keypairPath = join(keypairDir, `${program}-keypair.json`);
     const programId = getProgramIdFromKeypair(keypairPath);
 
     const precheck = await precheckProgram(provider, programId, programSoPath);
@@ -227,7 +230,7 @@ export async function deployPrograms(
 
   // Read deployed program IDs from keypair files
   const programIds = {
-    litePsm: getProgramIdFromKeypair(join(process.cwd(), keypairDir, 'lite_psm-keypair.json')),
+    litePsm: getProgramIdFromKeypair(join(keypairDir, 'lite_psm-keypair.json')),
   };
 
   logger.success(`lite_psm: ${programIds.litePsm.toBase58()}`);

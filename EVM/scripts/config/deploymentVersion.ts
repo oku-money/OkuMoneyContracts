@@ -22,6 +22,8 @@
  * deploys (unique addresses per chain) — see `scripts/utils/create2Deploy.ts`.
  */
 
+import { assertInstanceName, isDefaultInstance } from "./instance";
+
 /**
  * Deployment version embedded in every CREATE2 salt. Bumping it changes every
  * salt → every contract address, and is a one-way door (any prior-version
@@ -46,18 +48,36 @@ export const DEPLOYMENT_VERSION = "v0.5";
 export const CREATE2_FACTORY = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
 
 /**
+ * Salt preimage for a named deploy target:
+ * `"okumoney." + DEPLOYMENT_VERSION + "." + name`, or, scoped to a non-default
+ * deployment instance (`config/instance.ts`),
+ * `"okumoney." + DEPLOYMENT_VERSION + "." + instance + "." + name`.
+ *
+ * The default instance (and an omitted `instance`) produces the original,
+ * unscoped preimage, so its addresses never move.
+ */
+export function saltPreimage(name: string, instance?: string): string {
+  const scoped = instance !== undefined && !isDefaultInstance(instance);
+  return scoped
+    ? `okumoney.${DEPLOYMENT_VERSION}.${assertInstanceName(instance!)}.${name}`
+    : `okumoney.${DEPLOYMENT_VERSION}.${name}`;
+}
+
+/**
  * Compute the deterministic salt for a named deploy target:
- * `keccak256("okumoney." + DEPLOYMENT_VERSION + "." + name)`, where `name`
- * typically includes the contract name + a role suffix.
+ * `keccak256(saltPreimage(name, instance))`, where `name` typically includes
+ * the contract name + a role suffix.
+ *
+ * Only proxies are instance-scoped (pass `instance`): implementations are
+ * stateless and shared across instances, and so is MockUSDC.
  *
  * @param name salt namespace, e.g. "OkuMoney.impl", "MockUSDC".
+ * @param instance deployment instance; omitted or default = unscoped salt.
  * @returns 32-byte salt as a 0x-prefixed hex string.
  */
-export function saltFor(name: string): string {
+export function saltFor(name: string, instance?: string): string {
   // Require hardhat's runtime ethers lazily so this module stays import-cheap.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { ethers } = require("hardhat");
-  return ethers.keccak256(
-    ethers.toUtf8Bytes(`okumoney.${DEPLOYMENT_VERSION}.${name}`)
-  );
+  return ethers.keccak256(ethers.toUtf8Bytes(saltPreimage(name, instance)));
 }

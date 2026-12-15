@@ -27,6 +27,7 @@ import {
 import { LitePsm } from '../../target/types/lite_psm';
 import { createProvider, detectNetwork } from '../utils/network';
 import { loadDeploymentStrict } from '../utils/addressBook';
+import { litePsmProgram } from '../utils/program';
 import { logger } from '../utils/logger';
 import { derivePsmConfigPDA } from '../utils/pdaHelpers';
 import { confirmIfMainnet, isDryRun, summaryBlock } from './_lib/confirm';
@@ -61,7 +62,7 @@ async function main() {
   const okuMMint = new PublicKey(deployment.tokens?.okuM);
   const [psmConfig] = derivePsmConfigPDA(litePsmId);
 
-  const program = anchor.workspace.LitePsm as Program<LitePsm>;
+  const program = litePsmProgram(deployment, provider);
   const cfg = await program.account.psmConfig.fetch(psmConfig);
   const vaultUsdc = cfg.vaultUsdc as PublicKey;
 

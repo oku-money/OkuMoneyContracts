@@ -8,6 +8,25 @@ import * as path from 'path';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { NetworkName } from './networks';
 import { DEFAULT_DIRECT_MINTER } from './constants';
+import { deployInstance, INSTANCE_SVM_TREASURIES } from './instance';
+
+/**
+ * Treasury key of the selected instance (`OKU_INSTANCE`): `SVM_TREASURY` env
+ * override, else `INSTANCE_SVM_TREASURIES[instance]`. Throws for an instance
+ * with neither, rather than silently handing its roles to another instance's
+ * treasury.
+ */
+export function instanceTreasury(): PublicKey {
+  const instance = deployInstance();
+  const raw = process.env.SVM_TREASURY || INSTANCE_SVM_TREASURIES[instance];
+  if (!raw) {
+    throw new Error(
+      `No SVM treasury for instance "${instance}": set SVM_TREASURY=<pubkey> or add it to ` +
+        `INSTANCE_SVM_TREASURIES in scripts/config/instance.ts`
+    );
+  }
+  return new PublicKey(raw);
+}
 
 /** Devnet operator key path: `DEVNET_AUTHORITY_PATH`, else `keys/devnet-authority.json` (see keys/README.md). */
 export function devnetAuthorityPath(): string {
@@ -17,7 +36,7 @@ export function devnetAuthorityPath(): string {
   );
 }
 
-/** Load the devnet operator keypair (holds the 9 granular roles; must differ from the deployer). */
+/** Load the devnet operator keypair (holds the governance/safety granular roles; must differ from the deployer). */
 export function loadDevnetAuthority(): Keypair {
   const p = devnetAuthorityPath();
   if (!fs.existsSync(p)) {
@@ -68,7 +87,8 @@ export interface AuthorityConfig {
  */
 function allRolesToOperatorKey(
   deployer: PublicKey,
-  operator: PublicKey
+  operator: PublicKey,
+  treasury: PublicKey = new PublicKey(DEFAULT_DIRECT_MINTER)
 ): AuthorityConfig {
   if (operator.equals(deployer)) {
     throw new Error(
@@ -78,11 +98,17 @@ function allRolesToOperatorKey(
         `at keys/devnet-authority.json.`
     );
   }
+  if (treasury.equals(deployer)) {
+    throw new Error(
+      `Treasury key (${treasury.toBase58()}) must not equal the deployer/role_admin wallet — ` +
+        `the on-chain initialize guard rejects any granular authority set to role_admin.`
+    );
+  }
   return {
     psm: {
       // role_admin MUST be the BPF upgrade authority.
       roleAdmin: deployer,
-      // The 9 granular roles collapse onto the operator key (single signer for smoke tests).
+      // The other granular roles collapse onto the operator key (single signer for smoke tests).
       pauser: operator,
       unpauser: operator,
       freezer: operator,
@@ -92,9 +118,13 @@ function allRolesToOperatorKey(
       capManager: operator,
       allowanceManager: operator,
       rateManager: operator,
-      // directMinter/directBurner model third-party operators (see grant-roles.ts).
-      directMinter: new PublicKey(DEFAULT_DIRECT_MINTER),
-      directBurner: new PublicKey(DEFAULT_DIRECT_MINTER),
+      // The instance's treasury (the backend's reserve vault) runs direct mint
+      // (fiat on-ramp) and direct burn (bridge). buffer_depositor starts on the
+      // operator so the post-deploy smoke test (test-devnet.ts) can fund the
+      // buffer; hand it to the treasury afterwards with set-authority.ts
+      // (README § Deployment instances).
+      directMinter: treasury,
+      directBurner: treasury,
     },
   };
 }
@@ -121,7 +151,7 @@ export function loadAuthorities(
   if (isTestnetOrFork(network)) {
     const deployer = deployerPubkey || PublicKey.default;
     const operator = loadDevnetAuthority().publicKey;
-    return allRolesToOperatorKey(deployer, operator);
+    return allRolesToOperatorKey(deployer, operator, instanceTreasury());
   }
 
   const coldMultisig = getEnvPubkey('MAINNET_COLD_MULTISIG', true);

@@ -32,6 +32,20 @@ ignore = [
     # programs (no std logger, no thread_rng, no reseeding). Transitive dep via
     # solana-sdk. Fixed in rand >= 0.8.6 but not actionable without Anchor/SDK bump.
     { id = "RUSTSEC-2026-0097", reason = "transitive solana-sdk dep; unsoundness conditions (custom logger + reseeding) cannot occur in on-chain SVM context" },
+
+    # serde_json 1.0.149 (RUSTSEC-2026-0649 / -0650 / -0659). Host-only: reached
+    # through anchor's IDL proc-macro and solana-zk-sdk's
+    # cfg(not(target_os = "solana")) deps; no untrusted JSON is parsed on-chain.
+    # `cargo update -p serde_json` (>= 1.0.157) changes the audited lite_psm.so
+    # bytes, so the bump waits for the next program upgrade.
+    { id = "RUSTSEC-2026-0649", reason = "host-only serde_json (IDL proc-macro, solana-zk-sdk non-solana deps); bump deferred to next program upgrade" },
+    { id = "RUSTSEC-2026-0650", reason = "host-only serde_json (IDL proc-macro, solana-zk-sdk non-solana deps); bump deferred to next program upgrade" },
+    { id = "RUSTSEC-2026-0659", reason = "host-only serde_json (IDL proc-macro, solana-zk-sdk non-solana deps); bump deferred to next program upgrade" },
+
+    # curve25519-dalek 4.1.3: AVX-512 backend bug (RUSTSEC-2026-0620). 4.x enables
+    # that backend only with --cfg curve25519_dalek_backend="unstable_avx512" on
+    # nightly, which this workspace never sets; SBF has no AVX-512.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend not enabled (4.x needs nightly + unstable_avx512 cfg); SBF has no AVX-512" },
 ]
 
 # ============================================================

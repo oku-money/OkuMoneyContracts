@@ -395,16 +395,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Pinned: the job runs under rust-toolchain.toml (1.90.0), and cargo-deny
+      # >= 0.22 needs rustc 1.95. Bump the version and the cache key together.
       - name: Cache cargo-deny binary
         uses: actions/cache@v4
         id: cargo-deny-cache
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: cargo-deny-0.16
+          key: cargo-deny-0.21.0
 
       - name: Install cargo-deny
         if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-deny
+        run: cargo install --locked cargo-deny --version 0.21.0
 
       - name: Run cargo deny check
         run: cargo deny check

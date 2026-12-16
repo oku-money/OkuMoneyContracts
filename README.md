@@ -244,8 +244,14 @@ destination. The contracts support two EVM routes:
   destination by an `OKUM_BURNER` / `OKUM_MINTER` holder, bounded by that
   holder's `minterAllowance` and `maxSupply`.
 
-SVM ↔ SVM uses `burn_oku_m_direct` / `mint_oku_m_direct`. The mainnet route is
-tracked in MONEY-765.
+SVM ↔ SVM uses `burn_oku_m_direct` / `mint_oku_m_direct`.
+
+**Mainnet uses route (b)** for EVM cross-chain legs and for fiat mints and
+redeems (decided 2026-12-15). Bank USD reaches on-chain USDC with a delay, so not
+every mint can be collateralised on-chain when it happens. The Fordefi treasury
+vault holds a bounded `OKUM_MINTER` / `OKUM_BURNER` pair alongside LitePSM (SVM:
+`direct_minter` / `direct_burner`); the cold multisig sets its allowance by hand
+(§ Minter allowance rotation policy).
 
 | Route | Source leg | Destination leg | Conserves |
 |---|---|---|---|
@@ -255,8 +261,8 @@ tracked in MONEY-765.
 | EVM → SVM | `redeemOkuM` → USDC | `mint_oku_m` (USDC-funded) | USDC |
 | SVM → EVM | `burn_oku_m_direct` | `mintOkuM` (orchestrator supplies USDC); `mintUsdOku` instead if the user wants usdOku | USDC |
 
-**What the backend does today** (testnets and the internal-test deployments).
-EVM cross-chain legs use route (b) from the Fordefi treasury vault: on the
+**Backend flows** (the same on testnets, the internal-test deployments and
+mainnet). EVM cross-chain legs use route (b) from the Fordefi treasury vault: on the
 source, unwrap if the user holds usdOku, then `burn`; on the destination, `mint`,
 then wrap if the user wants usdOku. Legs are sized by dollar value, with a
 conservation check. Fiat mints are `OkuMoney.mint` from the vault; fiat redeems
@@ -554,6 +560,14 @@ allowances are separate and are **not** restored.
   at once. Because redemptions refill it, it is **not** a cap on gross mint
   volume per week: the gross-volume and buffer alerts below replace that
   circuit breaker, with `pause()` by the pause key as the response.
+- **Treasury vault allowance:** the vault's `minterAllowance` (EVM) and
+  `direct_minter_allowance` (SVM) bound its uncollateralised issuance: fiat
+  mints not yet matched by reserve, plus bridge legs. On EVM a vault burn
+  restores the burning chain's allowance up to its limit and a mint draws down
+  the minting chain's, so one-way bridge flow and net fiat issuance drain a
+  chain's allowance; SVM direct allowances are not restored by burns. The cold
+  multisig refills them by hand; size each to the float expected in flight
+  between reviews, not to volume. 0 disables vault minting on that chain.
 - **Setting 0 is still the off-switch:** a configured zero allowance has a
   zero limit, so redemptions never revive it.
 - **After the upgrade that introduces the limit,** the limit reads 0 on every
@@ -616,12 +630,12 @@ with follow § RBAC [Key policy](#key-policy):
 - **Pause key** and **blacklist key** (Cloud KMS): denial of service only; the
   cold multisig reverses both.
 - **Fordefi treasury vault:** `PSM_BUFFER_DEPOSITOR` / `buffer_depositor`, and
-  mint/burn roles if granted (MONEY-765).
-- **Mint authority on EVM:** none under route (a). If a key holds `OKUM_MINTER`
-  (route (b)), it can mint up to its `minterAllowance` and `maxSupply`, both set
-  by the cold multisig. On SVM, the `direct_minter` / `direct_burner` holder
-  bears the `direct_minter_allowance` / `direct_burner_allowance` blast radius
-  (`MAINNET_DIRECT_MINTER` / `MAINNET_DIRECT_BURNER`, unset = disabled;
+  the bounded mint/burn pair: `OKUM_MINTER` / `OKUM_BURNER` (EVM),
+  `direct_minter` / `direct_burner` (SVM).
+- **Mint authority:** the vault can mint without collateral up to its
+  `minterAllowance` (EVM) / `direct_minter_allowance` (SVM) and `maxSupply`, all
+  set by the cold multisig. That allowance is the blast radius of a vault
+  compromise (`MAINNET_DIRECT_MINTER` / `MAINNET_DIRECT_BURNER` in
   `SVM/oku-programs/scripts/config/authorities.ts`).
 - None of these keys can withdraw the buffer: `*_BUFFER_WITHDRAWER` and every
   `*_UNPAUSER` are cold.
@@ -694,7 +708,7 @@ Per-role bounds and holders: [`AUTHORITY-MATRIX.md` § Mainnet target](AUTHORITY
 | Rate key (Cloud KMS) | `OKUM_RATE_MANAGER` | `rate_manager` |
 | Pause key (Cloud KMS, EOA) | `OKUM_PAUSER`, `VAULT_PAUSER`, `PSM_PAUSER` | `pauser` |
 | Blacklist key (Cloud KMS) | `OKUM_BLACKLISTER` (OkuMoney and OkuDollar) | `freezer` |
-| Fordefi treasury vault | `PSM_BUFFER_DEPOSITOR`; bounded `OKUM_MINTER` / `OKUM_BURNER` tracked in MONEY-765 | `buffer_depositor`; `direct_minter` / `direct_burner` tracked in MONEY-765 |
+| Fordefi treasury vault | `PSM_BUFFER_DEPOSITOR`; `OKUM_MINTER` / `OKUM_BURNER` bounded by its `minterAllowance` | `buffer_depositor`; `direct_minter` / `direct_burner` bounded by the direct allowances |
 | LitePSM / `lite_psm` PDA | `OKUM_MINTER`, `OKUM_BURNER` (collateralised) | Mint authority on the OkuM Token-2022 mint |
 
 Bound chains, EVM:
@@ -813,7 +827,7 @@ organisational model it assumes (§ [Key policy](#key-policy), § [Mainnet holde
 |---|---|---|
 | **Cold multisig** | Squads / Safe, hardware-backed quorum | Total. Upgrade replaces all logic with no timelock. **Do not read `maxSupply` or `minterAllowance` as a bound on this tier** — it sets both. |
 | **Automated keys** | Cloud KMS: rate key, pause key, blacklist key; one key per job | Rate key: streams yield up to `MAX_RATE`, and until MONEY-763 can ratchet the multiplier toward `MAX_MULTIPLIER` (1e24), inflating dollar value beyond backing (`AUTHORITY-MATRIX.md` §3-A). Pause key and blacklist key: denial of service only; the cold multisig reverses both. None can withdraw the buffer or touch roles or upgrades. |
-| **Fordefi treasury vault** | MPC custody with policy rules and approvals | Buffer deposits from its own USDC. If it holds `OKUM_MINTER` / `direct_minter` (MONEY-765), mint without collateral up to its allowance and `maxSupply`, both set by the cold multisig. |
+| **Fordefi treasury vault** | MPC custody with policy rules and approvals | Buffer deposits from its own USDC. Mint without collateral up to its `minterAllowance` / `direct_minter_allowance` and `maxSupply`, all set by the cold multisig. |
 | **Protocol contracts** | n/a | Collateralised mints only, from inside `mintOkuM` / `mintUsdOku` (LitePSM); burn only from the redeem paths. Bounded by the PSM's `minterAllowance` and `maxSupply`, which the cold tier can raise. |
 
 **The one bound that is structural rather than administrative:** the multiplier
@@ -1145,7 +1159,7 @@ procedure, not a tooling change.
 #### Role hand-off
 
 Before any mainnet hand-off, `grantRolesMainnet.ts` and `authorities.ts` must be
-aligned with the key policy (MONEY-764) and the mint model decided (MONEY-765).
+aligned with the key policy and the mint model (MONEY-764).
 The steps below describe the scripts' mechanics.
 
 The **deployer** is the key that ran the deploy: on EVM it holds

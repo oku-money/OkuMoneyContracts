@@ -477,7 +477,7 @@ and keeping `Anchor.toml [programs.<network>]` equal to the program ID in `deplo
 ### Pre-mainnet checklist
 
 - [ ] `authorities.ts` aligned with [`../README.md` § Key policy](../README.md#key-policy) (MONEY-764),
-      and the `direct_minter` / `direct_burner` holders decided (MONEY-765). No mainnet role is the
+      with `direct_minter` / `direct_burner` on the Fordefi Solana treasury vault. No mainnet role is the
       deployer wallet.
 - [ ] The deployer wallet (`WALLET_PATH`) is a fresh single-use keypair on tmpfs, never a long-lived
       file, and the hand-off below runs immediately after `deploy:init:mainnet`; the key is discarded
@@ -582,8 +582,8 @@ which always names its recipient (Cyfrin audit #15).
 ### Orchestrator key and buffer
 
 `rate_manager` sits on the rate key (Cloud KMS); `buffer_depositor` on the Fordefi treasury vault;
-`direct_minter` / `direct_burner` on the Fordefi Solana vault on devnet today, with the mainnet holder
-tracked in MONEY-765 ([`../README.md` § Key policy](../README.md#key-policy),
+`direct_minter` / `direct_burner` on the Fordefi Solana treasury vault (devnet and mainnet; decided
+2026-12-15) ([`../README.md` § Key policy](../README.md#key-policy),
 [§ Orchestrator runbook](../README.md#orchestrator-runbook)). There is no on-chain bridge state, nonce
 or refund flow.
 

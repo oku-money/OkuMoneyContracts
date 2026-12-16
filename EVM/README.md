@@ -854,8 +854,8 @@ EVM-side facts:
   cross-chain routes: (a) `redeemOkuM` on chain A, then the orchestrator's
   `mintOkuM` on chain B against its own USDC custody; (b) `OkuMoney.burn` on
   chain A and `OkuMoney.mint` on chain B by an `OKUM_BURNER` / `OKUM_MINTER`
-  holder, bounded by its `minterAllowance` and `maxSupply`. The mainnet route is
-  tracked in MONEY-765.
+  holder, bounded by its `minterAllowance` and `maxSupply`. Mainnet uses route
+  (b) from the Fordefi treasury vault (`README.md` § Cross-chain transfers).
 - `mintOkuM` is **permissionless**; on route (a) the orchestrator's only
   privilege is that custody, and it rebalances PSM buffers operationally.
 - No on-chain signature verification, EIP-712 request, or refund flow in v1.
@@ -953,10 +953,11 @@ The two scripts are NOT interchangeable. They implement different threat models:
 Two EVM-specific points; the per-role blast radius is canonical in
 [`AUTHORITY-MATRIX.md`](../AUTHORITY-MATRIX.md):
 
-- **`OKUM_MINTER` / `OKUM_BURNER`:** `LitePSM` holds both. Whether the treasury
-  vault (an MPC vault, not an EOA) also holds a bounded pair on mainnet is
-  tracked in MONEY-765; `grantRolesMainnet.ts` currently grants them to LitePSM
-  only, and has the deployer renounce the pair `initialize` granted it.
+- **`OKUM_MINTER` / `OKUM_BURNER`:** `LitePSM` holds both, and on mainnet the
+  Fordefi treasury vault (an MPC vault, not an EOA) holds a bounded pair for
+  fiat and cross-chain legs, its allowance set by the cold multisig.
+  `grantRolesMainnet.ts` does not grant the vault pair yet (MONEY-764); it has
+  the deployer renounce the pair `initialize` granted it.
   `grantRoles.ts` gives the treasury an unbounded pair (it also gets
   `OKUM_ALLOWANCE_MANAGER` and `OKUM_CAP_MANAGER`) on testnets and the
   internal-test deployments; revoking it there is tracked in MONEY-766.

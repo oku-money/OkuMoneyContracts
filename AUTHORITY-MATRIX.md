@@ -167,7 +167,7 @@ holding the cold granular roles (`README.md` § Key policy). Script alignment: M
 | | EVM | SVM |
 |---|---|---|
 | Compliance freeze | `isBlacklisted` mapping, one per token; OkuDollar also honours OkuMoney's list. `operator/blacklistBoth.ts` is a convenience that writes both. **Address-scoped**: covers everything the address holds | Token-2022 freeze authority. **Account-scoped**: freezes one token account, not the wallet. A frozen owner can still hold and receive OkuM in any other OkuM token account (a new ATA-like account costs nothing to create), and PSM pause does not stop Token-2022 transfers. Immobilising a wallet means freezing every account it owns, found off-chain (`getTokenAccountsByOwner`), and re-checking for new ones; an owner-wide block would need a transfer hook or registry, which v1 does not have |
-| Uncollateralised mint | none (equivalent = granting `OKUM_MINTER` to an EOA) | `direct_mint` / `direct_burn` |
+| Uncollateralised mint | no dedicated path: `OKUM_MINTER` granted to a non-PSM holder (the Fordefi treasury vault on mainnet), bounded by its `minterAllowance` | dedicated `direct_mint` / `direct_burn` roles (the Fordefi Solana treasury vault) |
 | Role rotation | OZ `AccessControl`, immediate | every role immediate except `role_admin`, which is two-step |
 | Upgrade | UUPS ×3, per-contract role | BPF loader, single authority |
 | Minter allowance | per-address mapping; any `burn` by the minter restores it up to the configured limit | single global value; `redeem_oku_m` restores it up to the configured limit (direct allowances are not restored) |
@@ -201,14 +201,15 @@ Policy: [`README.md` § Key policy](README.md#key-policy). Canonical role → ho
 | `OKUM_PAUSER`, `VAULT_PAUSER`, `PSM_PAUSER` / `pauser` | fail-safe, reversed by the cold unpauser | Pause key (Cloud KMS). On Arbitrum / OP / Base also the forced-path L2 pauser: an EOA with the same address on L1 and L2 (`README.md` § L2 sequencer outage) |
 | `OKUM_BLACKLISTER` (OkuMoney and OkuDollar) / `freezer` | fail-safe, reversed by the cold unblacklister / unfreezer | Blacklist key (Cloud KMS) |
 | `PSM_BUFFER_DEPOSITOR` / `buffer_depositor` | caller's own USDC (`depositBuffer` pulls from the caller) | Fordefi treasury vault (decided 2026-12-14) |
-| `OKUM_MINTER`, `OKUM_BURNER` (EVM) | PSM `minterAllowance` (cold allowance manager) + `maxSupply` | LitePSM (collateralised). Whether the Fordefi treasury vault also holds a bounded pair for fiat and cross-chain legs: MONEY-765 |
-| `direct_minter`, `direct_burner` (SVM) | `direct_*_allowance` (cold allowance manager) + `max_supply` | Tracked in MONEY-765 (devnet today: the Fordefi Solana vault). Cannot be unset once set (§3-C) |
+| `OKUM_MINTER`, `OKUM_BURNER` (EVM) | each holder's `minterAllowance` (cold allowance manager) + `maxSupply` | LitePSM (collateralised) and the Fordefi treasury vault (fiat mints and redeems, cross-chain legs; decided 2026-12-15). The vault's allowance is set by hand by the cold multisig |
+| `direct_minter`, `direct_burner` (SVM) | `direct_*_allowance` (cold allowance manager) + `max_supply` | Fordefi Solana treasury vault (decided 2026-12-15). Cannot be unset once set (§3-C); allowance 0 disables it |
 | LitePSM / `lite_psm` PDA | collateralised mint authority | — |
 
 The grant scripts (`EVM/scripts/operator/grantRolesMainnet.ts`,
 `SVM/oku-programs/scripts/config/authorities.ts`) still implement the earlier cold / warm /
 orchestrator split: warm multisig = pausers + blacklisters; orchestrator = rate manager +
-buffer depositor; one cold address for `role_admin` and the SVM cold granular roles.
+buffer depositor; no minter/burner pair for the treasury vault; one cold address for
+`role_admin` and the SVM cold granular roles.
 Aligning them is tracked in MONEY-764. Mainnet must not be handed over with the old mapping.
 
 Mechanics: `grantRolesMainnet.ts` grants the roles; the cold multisig then revokes the

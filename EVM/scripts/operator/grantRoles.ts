@@ -38,6 +38,9 @@
  *                      testnet operator EOA below)
  *   MINTER_ALLOWANCE  override the 18-decimal OkuM allowance granted to
  *                      MASTER_EOA (default: 1,000,000 OkuM)
+ *   SKIP_ROLES        comma-separated ROLE_MAP roles to leave out, e.g.
+ *                      OKUM_RATE_MANAGER,OKUM_ALLOWANCE_MANAGER where KMS keys
+ *                      hold them
  *   CONFIRMATIONS=N   confirmations to wait per tx (default 2)
  *   SETTLE_MS=N       extra ms to sleep after each mined tx before the next
  *                      hasRole read (default 1500; set 0 to disable)
@@ -175,6 +178,16 @@ const ROLE_MAP: Record<string, readonly RoleName[]> = {
     "PSM_BUFFER_WITHDRAWER",
   ],
 };
+
+/** ROLE_MAP roles left out of this run. An unknown name throws, so a typo never grants. */
+const SKIP_ROLES = new Set(
+  (process.env.SKIP_ROLES ?? "").split(",").map((r) => r.trim()).filter(Boolean)
+);
+for (const role of SKIP_ROLES) {
+  if (!Object.values(ROLE_MAP).flat().includes(role as RoleName)) {
+    throw new Error(`SKIP_ROLES: "${role}" is not a role this script grants`);
+  }
+}
 
 // ============================================================================
 // Types
@@ -417,7 +430,8 @@ function printSummary(results: GrantResult[], skippedContracts: string[]) {
       "so the deployer can revoke this operator's entire set at any time) and " +
       "OKUM_/VAULT_/PSM_UPGRADER (implementation-swap power)."
   );
-  logger.warning(
+  if (SKIP_ROLES.size > 0) logger.info(`Not granted (SKIP_ROLES): ${[...SKIP_ROLES].join(", ")}`);
+  else logger.warning(
     "This operator holds OKUM_MINTER + OKUM_ALLOWANCE_MANAGER + " +
       "OKUM_CAP_MANAGER together, so it can raise its own allowance AND the " +
       "global cap: there is NO on-chain ceiling on what it can mint " +
@@ -542,7 +556,7 @@ async function main() {
       const results = await grantRolesOnContract(
         contractName,
         contract,
-        roles,
+        roles.filter((role) => !SKIP_ROLES.has(role)),
         adminSigner.address,
         isFork,
         resolvedKey

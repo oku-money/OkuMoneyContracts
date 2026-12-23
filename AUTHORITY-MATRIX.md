@@ -265,7 +265,10 @@ in `testnet-addresses.json`):
   `grantRoles.ts` roles plus a 1M OkuM minter allowance on the dev Fordefi treasury vault
   `0xa0bFC347C469A8CfD2b767466539488fE4273c19`; additionally `OKUM_RATE_MANAGER` on the KMS
   key `0x8f8aa58Cf0b9DEA09F49EeB4fB6C6eB38B273283` and `OKUM_ALLOWANCE_MANAGER` on the KMS
-  key `0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0`. Testnets share staging's MockUSDC.
+  key `0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0`. On sepolia and arbSepolia a second dev
+  treasury vault, `0xfd576b54295BE28018E4fDF669B4a2C893406007` (monorepo vault profile `jb`),
+  holds the same roles except `OKUM_RATE_MANAGER` and `OKUM_ALLOWANCE_MANAGER`, with no
+  standing allowance. Testnets share staging's MockUSDC.
 - **SVM devnet** (`lite_psm` `7YGH67nRRh55VDs7ES7WU8AYfjj6C8pVmcviPWnXUhxC`, config
   `DRqFX1ip8dgn3RQNGyi2chCEJFf9tVddLdL6CNSgHJuU`, shares staging's mock USDC):
   `role_admin`/upgrade authority `5WSQ…eej`; `direct_minter`, `direct_burner`,

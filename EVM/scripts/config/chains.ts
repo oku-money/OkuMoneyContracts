@@ -458,6 +458,7 @@ export const INSTANCE_MASTER_EOAS: Readonly<Record<string, { address: string; la
 export const KNOWN_EOA_LABELS: Readonly<Record<string, string>> = {
   "0x8f8aa58Cf0b9DEA09F49EeB4fB6C6eB38B273283": "dev OKUM_RATE_MANAGER",
   "0xCd55c7fD438b6F30D889e4d063Ce0AC701AFCcC0": "dev OKUM_ALLOWANCE_MANAGER",
+  "0xfd576b54295BE28018E4fDF669B4a2C893406007": "dev treasury (monorepo vault profile jb)",
 };
 
 /**
